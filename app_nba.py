@@ -690,7 +690,12 @@ def apply_report_defaults(player_table: pd.DataFrame, report: pd.DataFrame, team
     table = player_table.copy()
     if table.empty:
         return table
-    report_team = report.loc[report["TEAM_ABBREVIATION"] == team_abbr] if not report.empty else pd.DataFrame()
+    team_code = normalize_team_abbreviation(team_abbr)
+    if not report.empty and {"TEAM_ABBREVIATION", "PLAYER_NAME", "Status"}.issubset(report.columns):
+        report_codes = report["TEAM_ABBREVIATION"].map(normalize_team_abbreviation)
+        report_team = report.loc[report_codes == team_code]
+    else:
+        report_team = pd.DataFrame()
     status_map: Dict[str, str] = {}
     for _, r in report_team.iterrows():
         status_map[normalize_player_name(r["PLAYER_NAME"])] = r["Status"]
