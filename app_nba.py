@@ -806,6 +806,12 @@ def _predict_split(models: Dict[str, Pipeline], frame: pd.DataFrame) -> pd.DataF
     return result
 
 
+def _points_from_boxscore(stats: Dict[str, np.ndarray]) -> np.ndarray:
+    """Puntos coherentes con los tiros anotados: 2*FGM + FG3M + FTM."""
+    stats["FGM"] = np.maximum(stats["FGM"], stats["FG3M"])
+    return 2.0 * stats["FGM"] + stats["FG3M"] + stats["FTM"]
+
+
 def _sample_regulation(
     pred_home: Dict[str, float], pred_away: Dict[str, float], bundle: ResidualBundle,
     n: int, rng: np.random.Generator,
@@ -818,14 +824,16 @@ def _sample_regulation(
     home: Dict[str, np.ndarray] = {}
     away: Dict[str, np.ndarray] = {}
     for stat in TARGETS:
+        if stat == "PTS":
+            continue  # PTS se reconstruye desde FGM, FG3M y FTM.
         hcol = bundle.columns.index(f"ERR_HOME_{stat}")
         acol = bundle.columns.index(f"ERR_AWAY_{stat}")
         hdraw = np.rint(np.maximum(0.0, pred_home[stat] + residual_matrix[:, hcol])).astype(int)
         adraw = np.rint(np.maximum(0.0, pred_away[stat] + residual_matrix[:, acol])).astype(int)
         home[stat] = hdraw
         away[stat] = adraw
-    home["FGM"] = np.maximum(home["FGM"], home["FG3M"])
-    away["FGM"] = np.maximum(away["FGM"], away["FG3M"])
+    home["PTS"] = _points_from_boxscore(home)
+    away["PTS"] = _points_from_boxscore(away)
     return home, away
 
 
@@ -878,6 +886,9 @@ def _simulate_overtime(
             sampled = overtime_pool[rng.integers(0, len(overtime_pool), size=len(tie_idx))]
             cursor = 0
             for stat in TARGETS:
+                if stat == "PTS":
+                    cursor += 2  # Se omite el residual de puntos: se deriva del boxscore.
+                    continue
                 h_add = np.rint(np.maximum(0, sampled[:, cursor])).astype(int)
                 cursor += 1
                 a_add = np.rint(np.maximum(0, sampled[:, cursor])).astype(int)
@@ -887,12 +898,14 @@ def _simulate_overtime(
         else:
             # Fallback explícito si aún no hay OT en la muestra de calibración.
             for stat in TARGETS:
+                if stat == "PTS":
+                    continue
                 h_rate = max(0.05, float(pred_home[stat]) / 48.0 * 5.0)
                 a_rate = max(0.05, float(pred_away[stat]) / 48.0 * 5.0)
                 home[stat][tie_idx] += rng.poisson(h_rate, size=len(tie_idx))
                 away[stat][tie_idx] += rng.poisson(a_rate, size=len(tie_idx))
-        home["FGM"] = np.maximum(home["FGM"], home["FG3M"])
-        away["FGM"] = np.maximum(away["FGM"], away["FG3M"])
+        home["PTS"] = _points_from_boxscore(home)
+        away["PTS"] = _points_from_boxscore(away)
         tie_idx = np.flatnonzero(home["PTS"] == away["PTS"])
 
     # Desempate de seguridad prácticamente nunca usado; evita empate final imposible.
@@ -913,6 +926,9 @@ def simulate_joint(
     # OUT y GTD alteran la distribución reglamentaria antes de determinar si hay OT.
     _injury_effects(home, injury_home, n, rng)
     _injury_effects(away, injury_away, n, rng)
+    # Lesiones pueden ajustar variables; el marcador siempre se deriva del boxscore.
+    home["PTS"] = _points_from_boxscore(home)
+    away["PTS"] = _points_from_boxscore(away)
     ot_probability = _simulate_overtime(home, away, pred_home, pred_away, overtime_pool, rng)
     home["FG2M"] = np.maximum(0, home["FGM"] - home["FG3M"])
     away["FG2M"] = np.maximum(0, away["FGM"] - away["FG3M"])
@@ -1224,6 +1240,10 @@ def predict_match(
         predictions["away"][stat] = float(values[1])
     pred_home = {s: predictions["home"][s] for s in TARGETS}
     pred_away = {s: predictions["away"][s] for s in TARGETS}
+    # El score proyectado no se predice por separado: debe coincidir con los tiros anotados.
+    for side in (pred_home, pred_away):
+        side["FGM"] = max(side["FGM"], side["FG3M"])
+        side["PTS"] = 2.0 * side["FGM"] + side["FG3M"] + side["FTM"]
     sims = simulate_joint(pred_home, pred_away, engine.residuals, engine.overtime_pool,
                           n=n_simulations, seed=seed, injury_home=injury_home, injury_away=injury_away)
     raw_win = float(np.mean(sims["margin"] > 0))
@@ -1647,6 +1667,20 @@ with st.sidebar:
     refresh = st.button("Actualizar datos NBA", use_container_width=True)
     st.caption("Datos gratuitos: NBA.com Stats y reporte oficial NBA. Las cuotas se cargan manualmente.")
 
+# Comprobar snapshots locales antes de intentar la carga online/fallback.
+_current_season = nba_season_for_day(app_day)
+_required_cache_files = [
+    _season_cache_file(prefix, season)
+    for prefix in ("team_gamelog", "player_gamelog")
+    for season in (previous_season(_current_season), _current_season)
+]
+_missing_cache_files = [path.name for path in _required_cache_files if not path.exists() or path.stat().st_size == 0]
+if _missing_cache_files:
+    st.warning(
+        "CACHÉ NBA LOCAL INCOMPLETA: faltan " + ", ".join(_missing_cache_files) +
+        ". La app intentará consultar las fuentes online; verificá el historial cargado antes de usar proyecciones."
+    )
+
 # Initialize data bundle
 with st.spinner("Descargando/leyendo historiales oficiales y calendario..."):
     try:
@@ -1656,7 +1690,13 @@ with st.spinner("Descargando/leyendo historiales oficiales y calendario..."):
     except Exception as exc:
         data_ready = False
         st.error(f"No se pudo preparar el motor: {exc}")
-        st.info("La app no se cerró: no pudo construir el motor. Si hay cachés locales se reutilizan automáticamente; si no existen, probá nuevamente más tarde. Revisá /nba_data_cache y el registro de errores.")
+        if _missing_cache_files:
+            st.error(
+                "PROYECCIONES BLOQUEADAS: no se pudo construir el motor y faltan snapshots NBA locales. "
+                "Ejecutá el workflow 'Update NBA data cache' y confirmá que termine en verde antes de volver a calcular."
+            )
+        else:
+            st.info("La caché local está presente, pero el motor no pudo validarla. Revisá el detalle del error y actualizá los datos NBA.")
 
 if data_ready:
     st.caption(
