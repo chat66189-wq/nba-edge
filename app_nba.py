@@ -911,8 +911,11 @@ def _simulate_overtime(
     # Desempate de seguridad prácticamente nunca usado; evita empate final imposible.
     if len(tie_idx):
         home_wins = rng.random(len(tie_idx)) < 0.5
-        home["PTS"][tie_idx[home_wins]] += 1
-        away["PTS"][tie_idx[~home_wins]] += 1
+        # Desempate de seguridad como tiro libre anotado para conservar score/boxscore.
+        home["FTM"][tie_idx[home_wins]] += 1
+        away["FTM"][tie_idx[~home_wins]] += 1
+        home["PTS"] = _points_from_boxscore(home)
+        away["PTS"] = _points_from_boxscore(away)
     return initial_ot_probability
 
 
@@ -1249,7 +1252,7 @@ def predict_match(
     raw_win = float(np.mean(sims["margin"] > 0))
     calibrated_win = raw_win
     if engine.calibrator is not None:
-        margin_reg = predictions["home"]["PTS"] - predictions["away"]["PTS"]
+        margin_reg = pred_home["PTS"] - pred_away["PTS"]
         calibrated_win = float(engine.calibrator.predict_proba(np.array([[margin_reg]]))[0, 1])
         # Mezcla moderada: conserva la simulación ajustada por lesiones y usa calibración externa.
         calibrated_win = float(np.clip(0.65 * raw_win + 0.35 * calibrated_win, 0.001, 0.999))
