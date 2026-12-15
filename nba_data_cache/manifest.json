@@ -1,7 +1,7 @@
 {
   "2025-26": {
     "source": "ESPN public Site API",
-    "updated_at_utc": "2026-12-15T15:50:07+00:00",
+    "updated_at_utc": "2026-12-15T23:33:43+00:00",
     "team_rows": 768,
     "player_rows": 5299,
     "games": 384,
@@ -15,7 +15,7 @@
   },
   "2026-27": {
     "source": "ESPN public Site API",
-    "updated_at_utc": "2026-12-15T15:50:13+00:00",
+    "updated_at_utc": "2026-12-15T23:33:49+00:00",
     "team_rows": 754,
     "player_rows": 8176,
     "games": 377,
