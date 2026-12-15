@@ -296,6 +296,28 @@ def _player_rows_for_team(team_entry: dict, game_id: str, game_date: str, team_a
     return out
 
 
+
+def _boxscore_team_assignment(team_obj: dict, home_abbr: str, home_id: str, away_abbr: str, away_id: str) -> tuple[str, str] | None:
+    """Resolve a boxscore side only from explicit, consistent metadata."""
+    team_obj = team_obj if isinstance(team_obj, dict) else {}
+    raw_id = str(team_obj.get("id") or "").strip()
+    raw_abbr = _abbr(team_obj).strip().upper()
+    id_to_side = {}
+    if home_id:
+        id_to_side[home_id] = (home_abbr, home_id)
+    if away_id:
+        id_to_side[away_id] = (away_abbr, away_id)
+    if raw_id:
+        resolved = id_to_side.get(raw_id)
+        if resolved is None or (raw_abbr and raw_abbr != resolved[0]):
+            return None
+        return resolved
+    if raw_abbr == home_abbr and home_abbr:
+        return home_abbr, home_id
+    if raw_abbr == away_abbr and away_abbr:
+        return away_abbr, away_id
+    return None
+
 def _parse_summary(payload: dict, event: dict) -> tuple[list[dict], list[dict]]:
     box = payload.get("boxscore", {}) or {}
     team_boxes = box.get("teams", []) or []
@@ -331,17 +353,10 @@ def _parse_summary(payload: dict, event: dict) -> tuple[list[dict], list[dict]]:
     team_rows: list[dict] = []
     player_rows: list[dict] = []
     for team_box in team_boxes:
-        team_obj = team_box.get("team", {}) or {}
-        abbr = _abbr(team_obj)
-        if abbr not in {home_abbr, away_abbr}:
-            # Match using ID if abbreviation from the boxscore is missing.
-            tid = str(team_obj.get("id", ""))
-            if tid == home_id:
-                abbr = home_abbr
-            elif tid == away_id:
-                abbr = away_abbr
-        if abbr not in {home_abbr, away_abbr}:
+        assignment = _boxscore_team_assignment(team_box.get("team", {}) or {}, home_abbr, home_id, away_abbr, away_id)
+        if assignment is None:
             continue
+        abbr, _resolved_id = assignment
         is_home = abbr == home_abbr
         team_id = home_id if is_home else away_id
         opponent_abbr = away_abbr if is_home else home_abbr
@@ -360,14 +375,11 @@ def _parse_summary(payload: dict, event: dict) -> tuple[list[dict], list[dict]]:
             **stats,
         })
     for team_entry in player_boxes:
-        team_obj = team_entry.get("team", {}) or {}
-        abbr = _abbr(team_obj)
-        if abbr not in {home_abbr, away_abbr}:
-            tid = str(team_obj.get("id", ""))
-            abbr = home_abbr if tid == home_id else away_abbr if tid == away_id else abbr
-        if abbr not in {home_abbr, away_abbr}:
+        assignment = _boxscore_team_assignment(team_entry.get("team", {}) or {}, home_abbr, home_id, away_abbr, away_id)
+        if assignment is None:
+            LOG.warning("Se excluyó bloque de jugadores ESPN sin equipo verificable (game=%s, team=%s)", game_id, team_entry.get("team"))
             continue
-        team_id = home_id if abbr == home_abbr else away_id
+        abbr, team_id = assignment
         player_rows.extend(_player_rows_for_team(team_entry, game_id, game_date, abbr, team_id))
 
     if len(team_rows) != 2:
@@ -505,7 +517,12 @@ def fetch_espn_season_logs(season: str, cache_dir: str | Path, games_per_team: i
             )
         team_df.to_csv(team_path, index=False)
     if not player_df.empty:
-        player_df = player_df.drop_duplicates(["GAME_ID", "PLAYER_ID"]).sort_values(["GAME_DATE", "TEAM_ABBREVIATION"])
+        team_counts = player_df.groupby(["GAME_ID", "PLAYER_ID"])["TEAM_ABBREVIATION"].nunique()
+        ambiguous = set(team_counts.loc[team_counts.gt(1)].index)
+        if ambiguous:
+            player_df = player_df.loc[~player_df.set_index(["GAME_ID", "PLAYER_ID"]).index.isin(ambiguous)].copy()
+        player_df = player_df.drop_duplicates(["GAME_ID", "PLAYER_ID"], keep="first")
+        player_df = player_df.sort_values(["GAME_DATE", "TEAM_ABBREVIATION"])
         player_df.to_csv(player_path, index=False)
     if team_df.empty:
         raise RuntimeError("ESPN no produjo boxscores de equipos válidos.")
