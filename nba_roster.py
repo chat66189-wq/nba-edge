@@ -117,6 +117,21 @@ def displayed_total_from_sides(local_value: float, away_value: float, decimals: 
     away_display = round(float(away_value), decimals)
     return round(local_display + away_display, decimals)
 
+
+def half_point_line(value: float) -> float:
+    """Convert a projected value to a sportsbook half-point line for display only."""
+    import math
+    number = float(value)
+    if not math.isfinite(number):
+        raise ValueError("La proyección debe ser un número finito.")
+    return float(math.floor(number) + 0.5)
+
+
+def format_signed_half_line(value: float) -> str:
+    """Format a handicap as a signed one-decimal half-point betting line."""
+    return f"{half_point_line(value):+.1f}"
+
+
 def points_from_boxscore_means(two_pm: float, three_pm: float, ftm: float) -> float:
     """Convert projected made-shot averages into points, without rounding inputs."""
     return 2.0 * float(two_pm) + 3.0 * float(three_pm) + float(ftm)
