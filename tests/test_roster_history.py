@@ -11,11 +11,11 @@ class RosterHistoryTests(unittest.TestCase):
     def test_older_cache_uses_its_own_latest_date_as_lookback_anchor(self):
         rows = pd.DataFrame([
             {"PLAYER_ID": "1", "PLAYER_NAME": "Laker One", "TEAM_ABBREVIATION": "LAL",
-             "GAME_DATE": "2026-04-10", "MIN": 30},
+             "GAME_DATE": "2026-11-10", "MIN": 30},
             {"PLAYER_ID": "1", "PLAYER_NAME": "Laker One", "TEAM_ABBREVIATION": "LAL",
-             "GAME_DATE": "2026-04-12", "MIN": 32},
+             "GAME_DATE": "2026-11-12", "MIN": 32},
             {"PLAYER_ID": "2", "PLAYER_NAME": "Pelican One", "TEAM_ABBREVIATION": "NOP",
-             "GAME_DATE": "2026-04-11", "MIN": 28},
+             "GAME_DATE": "2026-11-11", "MIN": 28},
         ])
         eligible, active_ids, team_rows = current_team_player_history(rows, "LAL", date(2026, 12, 14))
         self.assertEqual(active_ids, {"1"})
@@ -26,9 +26,9 @@ class RosterHistoryTests(unittest.TestCase):
     def test_latest_team_assignment_excludes_player_after_trade(self):
         rows = pd.DataFrame([
             {"PLAYER_ID": "1", "PLAYER_NAME": "Traded Player", "TEAM_ABBREVIATION": "LAL",
-             "GAME_DATE": "2026-03-01", "MIN": 25},
+             "GAME_DATE": "2026-11-01", "MIN": 25},
             {"PLAYER_ID": "1", "PLAYER_NAME": "Traded Player", "TEAM_ABBREVIATION": "NOP",
-             "GAME_DATE": "2026-04-01", "MIN": 25},
+             "GAME_DATE": "2026-11-20", "MIN": 25},
         ])
         _, lal_ids, lal_rows = current_team_player_history(rows, "LAL", date(2026, 12, 14))
         _, nop_ids, nop_rows = current_team_player_history(rows, "NOP", date(2026, 12, 14))
@@ -41,9 +41,9 @@ class RosterHistoryTests(unittest.TestCase):
     def test_does_not_fallback_to_old_team_when_latest_assignment_is_elsewhere(self):
         rows = pd.DataFrame([
             {"PLAYER_ID": "7", "PLAYER_NAME": "Former Laker", "TEAM_ABBREVIATION": "LAL",
-             "GAME_DATE": "2026-03-01", "MIN": 28},
+             "GAME_DATE": "2026-11-01", "MIN": 28},
             {"PLAYER_ID": "7", "PLAYER_NAME": "Former Laker", "TEAM_ABBREVIATION": "NOP",
-             "GAME_DATE": "2026-04-01", "MIN": 28},
+             "GAME_DATE": "2026-11-20", "MIN": 28},
         ])
         _, ids, team_rows = current_team_player_history(rows, "LAL", date(2026, 12, 14))
         self.assertEqual(ids, set())
@@ -52,9 +52,9 @@ class RosterHistoryTests(unittest.TestCase):
     def test_ambiguous_latest_team_on_same_date_is_excluded(self):
         rows = pd.DataFrame([
             {"PLAYER_ID": "8", "PLAYER_NAME": "Ambiguous Player", "TEAM_ABBREVIATION": "LAL",
-             "GAME_DATE": "2026-04-01", "GAME_ID": "001", "MIN": 20},
+             "GAME_DATE": "2026-11-20", "GAME_ID": "001", "MIN": 20},
             {"PLAYER_ID": "8", "PLAYER_NAME": "Ambiguous Player", "TEAM_ABBREVIATION": "NOP",
-             "GAME_DATE": "2026-04-01", "GAME_ID": "002", "MIN": 20},
+             "GAME_DATE": "2026-11-20", "GAME_ID": "002", "MIN": 20},
         ])
         _, ids, team_rows = current_team_player_history(rows, "LAL", date(2026, 12, 14))
         self.assertEqual(ids, set())
@@ -115,8 +115,8 @@ class RosterHistoryTests(unittest.TestCase):
 
     def test_current_roster_and_averages_exclude_previous_season_rows(self):
         rows = pd.DataFrame([
-            {"PLAYER_ID": "1", "PLAYER_NAME": "Old Laker", "TEAM_ABBREVIATION": "LAL", "GAME_DATE": "2026-04-10", "GAME_ID": "old1", "MIN": 38, "PTS": 30},
-            {"PLAYER_ID": "2", "PLAYER_NAME": "Traded Player", "TEAM_ABBREVIATION": "LAL", "GAME_DATE": "2026-04-11", "GAME_ID": "old2", "MIN": 35, "PTS": 25},
+            {"PLAYER_ID": "1", "PLAYER_NAME": "Old Laker", "TEAM_ABBREVIATION": "LAL", "GAME_DATE": "2026-11-10", "GAME_ID": "old1", "MIN": 38, "PTS": 30},
+            {"PLAYER_ID": "2", "PLAYER_NAME": "Traded Player", "TEAM_ABBREVIATION": "LAL", "GAME_DATE": "2026-11-11", "GAME_ID": "old2", "MIN": 35, "PTS": 25},
             {"PLAYER_ID": "2", "PLAYER_NAME": "Traded Player", "TEAM_ABBREVIATION": "NOP", "GAME_DATE": "2026-11-20", "GAME_ID": "new1", "MIN": 30, "PTS": 18},
             {"PLAYER_ID": "3", "PLAYER_NAME": "Current Laker", "TEAM_ABBREVIATION": "LAL", "GAME_DATE": "2026-11-21", "GAME_ID": "new2", "MIN": 32, "PTS": 22},
         ])
