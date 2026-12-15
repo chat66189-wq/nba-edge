@@ -62,7 +62,7 @@ from nba_injury_parser import parse_injury_report_text
 from nba_roster import (current_team_player_history, normalize_team_abbreviation,
                         filter_injury_rows_for_team, points_from_boxscore_means,
                         build_matchup_status_rows, displayed_total_from_sides,
-                        has_valid_visible_player_stats,
+                        has_valid_visible_player_stats, half_point_line, format_signed_half_line,
                         apply_report_statuses_to_roster)
 
 
@@ -1583,7 +1583,7 @@ def _prediction_table(preds: List[dict]) -> pd.DataFrame:
         records.append({
             "Partido": f"{p['home_name']} vs {p['away_name']}",
             "P(Local)": p["home_win_prob"], "P(Visita)": p["away_win_prob"],
-            "Hándicap justo local (Local − Visitante)": p["fair_handicap_home"],
+            "Hándicap justo local (línea .5)": format_signed_half_line(p["fair_handicap_home"]),
             "Puntos local": h["PTS"], "Puntos visita": a["PTS"], "Total puntos": t["PTS"],
             "REB local": h["REB"], "REB visita": a["REB"],
             "AST local": h["AST"], "AST visita": a["AST"],
@@ -1852,6 +1852,8 @@ if data_ready:
                                        "Lado favorito del modelo": favourite,
                                        "Probabilidad (%)": probability * 100.0,
                                        "P(OT) (%)": p["ot_probability"] * 100.0,
+                                       "Total proyectado": p["total_prediction"]["PTS"],
+                                       "Línea total sugerida (.5)": half_point_line(p["total_prediction"]["PTS"]),
                                        "Estado": "Candidato · falta cuota/línea"})
             candidates = pd.DataFrame(candidate_rows).sort_values("Probabilidad (%)", ascending=False)
             high = candidates.loc[candidates["Probabilidad (%)"] > 58.0]
@@ -1861,7 +1863,7 @@ if data_ready:
                 st.dataframe(high, hide_index=True, use_container_width=True,
                              column_config={"Probabilidad (%)": st.column_config.NumberColumn(format="%.1f%%"),
                                             "P(OT) (%)": st.column_config.NumberColumn(format="%.1f%%")})
-            st.caption("Estos son candidatos estadísticos, no picks +EV aprobados: sin línea y cuota reales de tu casa no se puede calcular el valor esperado.")
+            st.caption("La línea total sugerida (.5) es una línea de apuesta derivada del total proyectado base; no altera la proyección. Estos son candidatos estadísticos, no picks +EV aprobados: sin línea y cuota reales de tu casa no se puede calcular el valor esperado.")
 
             st.subheader("Proyecciones por partido")
             table = _prediction_table(predictions)
@@ -1885,7 +1887,7 @@ if data_ready:
                     m1, m2, m3, m4 = st.columns(4)
                     m1.metric("Puntos proyectados", f"{p['home_prediction']['PTS']:.1f} – {p['away_prediction']['PTS']:.1f}")
                     m2.metric("Total", f"{p['total_prediction']['PTS']:.1f}")
-                    m3.metric("Hándicap justo local (Local − Visitante)", f"{p['fair_handicap_home']:+.1f}")
+                    m3.metric("Hándicap justo local · línea .5", format_signed_half_line(p["fair_handicap_home"]))
                     m4.metric("Probabilidad OT", f"{p['ot_probability']:.1%}")
 
     # -------------------------------------------------------------------------
@@ -1928,11 +1930,14 @@ if data_ready:
                 scope = c2.selectbox("Alcance", ["total", "home", "away"], format_func=lambda x: {"total": "Ambos equipos", "home": pred["home_name"], "away": pred["away_name"]}[x])
                 side = c3.selectbox("Lado", ["over", "under"], format_func=lambda x: "Más" if x == "over" else "Menos")
                 default_line = float(pred["total_prediction" if scope == "total" else f"{scope}_prediction"].get(stat, 1.0))
-                line = st.number_input("Línea de tu casa", value=float(round(default_line * 2) / 2), step=0.5)
+                line = st.number_input("Línea de tu casa (.5)", value=half_point_line(default_line), step=0.5)
+                st.caption(f"Proyección base: {default_line:.1f}. La línea de apuesta se expresa en .5 para evitar push; la proyección no se modifica.")
             elif market == "winner_total":
                 side = c1.selectbox("Ganador + total", ["home_over", "home_under", "away_over", "away_under"],
                                     format_func=lambda x: f"{pred['home_name'] if x.startswith('home') else pred['away_name']} + {'Más' if x.endswith('over') else 'Menos'}")
-                line = c2.number_input("Línea total de puntos", value=float(round(pred["total_prediction"]["PTS"] * 2) / 2), step=0.5)
+                base_total = float(pred["total_prediction"]["PTS"])
+                line = c2.number_input("Línea total de puntos (.5)", value=half_point_line(base_total), step=0.5)
+                st.caption(f"Total proyectado base: {base_total:.1f}. Línea de apuesta .5 separada de la proyección.")
                 combo = True
                 st.caption("Supuesto para línea exacta: push si el ganador acierta y el total cae exactamente en la línea. Revisá la liquidación específica del combo en tu casa.")
             elif market == "margin":
