@@ -44,8 +44,8 @@ def current_team_player_history(
 ) -> Tuple[pd.DataFrame, set[str], pd.DataFrame]:
     """Return recent player logs for the team's latest known franchise.
 
-    Handles ESPN/NBA abbreviation variants and falls back to the latest team
-    records when a feed has incomplete transfer history or inconsistent IDs.
+    Handles ESPN/NBA abbreviation variants. Players with ambiguous latest-team
+    assignments are excluded, and old team rows never override a later transfer.
     """
     required = {"PLAYER_ID", "TEAM_ABBREVIATION", "GAME_DATE"}
     if player_rows is None or player_rows.empty or not required.issubset(player_rows.columns):
