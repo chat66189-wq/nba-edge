@@ -1,6 +1,6 @@
 import unittest
 
-from nba_data_provider import _event_is_completed, _boxscore_team_assignment, _parse_roster_player_ids
+from nba_data_provider import _event_is_completed, _boxscore_team_assignment, _parse_roster_player_ids, _filter_player_rows_to_current_rosters
 
 
 class ESPNEventStatusTests(unittest.TestCase):
@@ -98,6 +98,20 @@ class ESPNEventStatusTests(unittest.TestCase):
 
     def test_current_roster_parser_returns_empty_for_missing_roster(self):
         self.assertEqual(_parse_roster_player_ids({}), set())
+
+    def test_player_rows_are_filtered_by_team_specific_current_roster(self):
+        import pandas as pd
+        teams = [{"id": "13", "abbreviation": "LAL"}, {"id": "3", "abbreviation": "NOP"}, {"id": "21", "abbreviation": "PHX"}]
+        rosters = {"LAL": {"100"}, "NOP": {"200"}, "PHX": {"300"}}
+        rows = pd.DataFrame([
+            {"TEAM_ID": "13", "TEAM_ABBREVIATION": "LAL", "PLAYER_ID": "100", "PLAYER_NAME": "Laker"},
+            {"TEAM_ID": "13", "TEAM_ABBREVIATION": "LAL", "PLAYER_ID": "300", "PLAYER_NAME": "Wrongly tagged Sun"},
+            {"TEAM_ID": "3", "TEAM_ABBREVIATION": "NOP", "PLAYER_ID": "200", "PLAYER_NAME": "Pelican"},
+            {"TEAM_ID": "21", "TEAM_ABBREVIATION": "PHX", "PLAYER_ID": "100", "PLAYER_NAME": "Wrongly tagged Laker"},
+        ])
+        filtered = _filter_player_rows_to_current_rosters(rows, teams, rosters)
+        self.assertEqual(set(filtered["PLAYER_NAME"]), {"Laker", "Pelican"})
+        self.assertEqual(len(filtered), 2)
 
 
 if __name__ == "__main__":
