@@ -107,12 +107,40 @@ def _get_team_entries(payload: dict) -> list[dict]:
     return out
 
 
+def _event_status_types(event: dict) -> list[dict]:
+    """ESPN coloca el estado en event.status o dentro de competitions[].status."""
+    found: list[dict] = []
+    status = event.get("status")
+    if isinstance(status, dict):
+        status_type = status.get("type")
+        if isinstance(status_type, dict):
+            found.append(status_type)
+        elif status:
+            found.append(status)
+    for competition in event.get("competitions", []) or []:
+        if not isinstance(competition, dict):
+            continue
+        comp_status = competition.get("status")
+        if not isinstance(comp_status, dict):
+            continue
+        status_type = comp_status.get("type")
+        if isinstance(status_type, dict):
+            found.append(status_type)
+        elif comp_status:
+            found.append(comp_status)
+    return found
+
+
 def _event_is_completed(event: dict) -> bool:
-    status = event.get("status", {}) or {}
-    status_type = status.get("type", {}) or {}
-    state = str(status_type.get("state", "")).lower()
-    completed = status_type.get("completed")
-    return bool(completed) or state in {"post", "final"}
+    for status_type in _event_status_types(event):
+        state = str(status_type.get("state", "")).strip().lower()
+        name = str(status_type.get("name", "")).strip().upper()
+        completed = status_type.get("completed")
+        if completed is True or state in {"post", "final"} or name in {
+            "STATUS_FINAL", "STATUS_FULL_TIME", "FINAL"
+        }:
+            return True
+    return False
 
 
 def _event_competitors(event: dict) -> tuple[dict | None, dict | None]:
@@ -396,8 +424,9 @@ def fetch_espn_season_logs(season: str, cache_dir: str | Path, games_per_team: i
             )
         elif not done:
             statuses = sorted({
-                str(((e.get("status") or {}).get("type") or {}).get("state", "unknown"))
-                for e in events
+                str(status_type.get("state") or status_type.get("name") or "unknown")
+                for event in events
+                for status_type in (_event_status_types(event) or [{"state": "unknown"}])
             })
             LOG.warning(
                 "ESPN no marcó partidos finalizados para %s (id=%s, season=%s); "
