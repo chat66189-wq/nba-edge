@@ -6,7 +6,7 @@ import pandas as pd
 from nba_roster import (current_team_player_history, filter_injury_rows_for_team,
                         points_from_boxscore_means, build_matchup_status_rows,
                         displayed_total_from_sides, apply_report_statuses_to_roster,
-                        has_valid_visible_player_stats)
+                        has_valid_visible_player_stats, half_point_line, format_signed_half_line)
 
 
 class RosterHistoryTests(unittest.TestCase):
@@ -204,6 +204,22 @@ class RosterHistoryTests(unittest.TestCase):
             self.assertEqual(total, expected)
             self.assertEqual(f"{total:.1f}", f"{(local + away):.1f}")
 
+
+    def test_half_point_betting_lines_for_positive_and_negative_values(self):
+        cases = [(225.0, 225.5), (225.9, 225.5), (211.2, 211.5),
+                 (-20.0, -19.5), (-20.8, -20.5), (1.2, 1.5)]
+        for projected, expected in cases:
+            self.assertEqual(half_point_line(projected), expected)
+            self.assertTrue(f"{half_point_line(projected):.1f}".endswith(".5"))
+
+    def test_signed_half_point_handicap_format(self):
+        self.assertEqual(format_signed_half_line(-20.0), "-19.5")
+        self.assertEqual(format_signed_half_line(1.2), "+1.5")
+        self.assertEqual(format_signed_half_line(0.0), "+0.5")
+
+    def test_half_point_line_rejects_non_finite_projection(self):
+        with self.assertRaises(ValueError):
+            half_point_line(float("nan"))
 
 if __name__ == "__main__":
     unittest.main()
