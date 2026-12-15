@@ -132,6 +132,21 @@ def format_signed_half_line(value: float) -> str:
     return f"{half_point_line(value):+.1f}"
 
 
+
+def format_matchup_handicap_lines(home_margin: float) -> tuple[str, str]:
+    """Return home/away spread lines: favorite negative, underdog positive."""
+    import math
+    margin = float(home_margin)
+    if not math.isfinite(margin):
+        raise ValueError("La diferencia proyectada debe ser un número finito.")
+    magnitude = math.floor(abs(margin)) + 0.5
+    if margin > 0:
+        return f"-{magnitude:.1f}", f"+{magnitude:.1f}"
+    if margin < 0:
+        return f"+{magnitude:.1f}", f"-{magnitude:.1f}"
+    return "-0.5", "-0.5"
+
+
 def points_from_boxscore_means(two_pm: float, three_pm: float, ftm: float) -> float:
     """Convert projected made-shot averages into points, without rounding inputs."""
     return 2.0 * float(two_pm) + 3.0 * float(three_pm) + float(ftm)
