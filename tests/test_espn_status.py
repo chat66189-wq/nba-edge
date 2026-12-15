@@ -1,6 +1,6 @@
 import unittest
 
-from nba_data_provider import _event_is_completed, _boxscore_team_assignment
+from nba_data_provider import _event_is_completed, _boxscore_team_assignment, _parse_roster_player_ids
 
 
 class ESPNEventStatusTests(unittest.TestCase):
@@ -84,6 +84,20 @@ class ESPNEventStatusTests(unittest.TestCase):
         self.assertIsNone(
             _boxscore_team_assignment({"abbreviation": ""}, "LAL", "13", "NOP", "3")
         )
+
+
+    def test_current_roster_parser_handles_flat_and_grouped_athletes(self):
+        payload = {
+            "athletes": [
+                {"id": "100", "displayName": "Current Player"},
+                {"position": "Guard", "items": [{"id": "101"}, {"id": "102"}]},
+                {"displayName": "Missing ID"},
+            ]
+        }
+        self.assertEqual(_parse_roster_player_ids(payload), {"100", "101", "102"})
+
+    def test_current_roster_parser_returns_empty_for_missing_roster(self):
+        self.assertEqual(_parse_roster_player_ids({}), set())
 
 
 if __name__ == "__main__":
