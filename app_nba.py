@@ -62,6 +62,7 @@ from nba_injury_parser import parse_injury_report_text
 from nba_roster import (current_team_player_history, normalize_team_abbreviation,
                         filter_injury_rows_for_team, points_from_boxscore_means,
                         build_matchup_status_rows, displayed_total_from_sides,
+                        has_valid_visible_player_stats,
                         apply_report_statuses_to_roster)
 
 
@@ -558,6 +559,10 @@ def team_player_table(player_rows: pd.DataFrame, team_abbr: str, day: date,
         if minutes < 3:
             continue
         avg = {st: float(recent[st].mean()) for st in ["PTS", "REB", "AST", "FG3M", "TOV", "BLK", "FGM", "FGA", "FTA", "OREB", "DREB", "FTM"]}
+        # Excluir registros incompletos que producirían una fila enteramente en 0
+        # en las cuatro estadísticas visibles, aunque el campo MIN esté poblado.
+        if not has_valid_visible_player_stats({"MIN": minutes, **avg}):
+            continue
         usage_proxy = (avg["FGA"] + 0.44 * avg["FTA"] + avg["TOV"]) / max(minutes, 1) * 36.0
         out.append({"PLAYER_ID": str(player_id), "PLAYER_NAME": str(recent.iloc[-1]["PLAYER_NAME"]),
                     "TEAM_ABBREVIATION": team_code, "MIN": minutes, **avg,
