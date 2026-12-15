@@ -3,7 +3,8 @@ from datetime import date
 
 import pandas as pd
 
-from nba_roster import current_team_player_history
+from nba_roster import (current_team_player_history, filter_injury_rows_for_team,
+                        points_from_boxscore_means)
 
 
 class RosterHistoryTests(unittest.TestCase):
@@ -68,6 +69,48 @@ class RosterHistoryTests(unittest.TestCase):
         _, ids, team_rows = current_team_player_history(rows, "NOP", date(2026, 12, 14))
         self.assertEqual(ids, {"9"})
         self.assertEqual(team_rows["TEAM_ABBREVIATION"].unique().tolist(), ["NOP"])
+
+
+    def test_injury_rows_are_strictly_scoped_to_requested_matchup_team(self):
+        rows = pd.DataFrame([
+            {"PLAYER_NAME": "Laker", "TEAM_ABBREVIATION": "LAL", "Status": "OUT"},
+            {"PLAYER_NAME": "Pelican", "TEAM_ABBREVIATION": "NOP", "Status": "GTD"},
+            {"PLAYER_NAME": "Bull", "TEAM_ABBREVIATION": "CHI", "Status": "OUT"},
+            {"PLAYER_NAME": "Grizzly", "TEAM_ABBREVIATION": "MEM", "Status": "OUT"},
+            {"PLAYER_NAME": "Sun", "TEAM_ABBREVIATION": "PHX", "Status": "OUT"},
+            {"PLAYER_NAME": "Jazz", "TEAM_ABBREVIATION": "UTA", "Status": "OUT"},
+        ])
+        home = filter_injury_rows_for_team(rows, "LAL")
+        away = filter_injury_rows_for_team(rows, "NOP")
+        self.assertEqual(home["PLAYER_NAME"].tolist(), ["Laker"])
+        self.assertEqual(away["PLAYER_NAME"].tolist(), ["Pelican"])
+        self.assertTrue(home["TEAM_ABBREVIATION"].eq("LAL").all())
+        self.assertTrue(away["TEAM_ABBREVIATION"].eq("NOP").all())
+
+    def test_boxscore_points_match_displayed_two_three_and_free_throws(self):
+        home = points_from_boxscore_means(21.7, 11.9, 16.4)
+        away = points_from_boxscore_means(27.8, 13.4, 19.9)
+        self.assertAlmostEqual(home, 95.5, places=7)
+        self.assertAlmostEqual(away, 115.7, places=7)
+        self.assertAlmostEqual(home + away, 211.2, places=7)
+
+    def test_team_history_excludes_other_franchises_for_both_sides(self):
+        rows = pd.DataFrame([
+            {"PLAYER_ID": "1", "PLAYER_NAME": "Laker", "TEAM_ABBREVIATION": "LAL",
+             "GAME_DATE": "2026-11-20", "MIN": 30},
+            {"PLAYER_ID": "2", "PLAYER_NAME": "Pelican", "TEAM_ABBREVIATION": "NOP",
+             "GAME_DATE": "2026-11-20", "MIN": 30},
+            {"PLAYER_ID": "3", "PLAYER_NAME": "Bull", "TEAM_ABBREVIATION": "CHI",
+             "GAME_DATE": "2026-11-20", "MIN": 30},
+            {"PLAYER_ID": "4", "PLAYER_NAME": "Grizzly", "TEAM_ABBREVIATION": "MEM",
+             "GAME_DATE": "2026-11-20", "MIN": 30},
+        ])
+        _, lal_ids, lal_rows = current_team_player_history(rows, "LAL", date(2026, 12, 14))
+        _, nop_ids, nop_rows = current_team_player_history(rows, "NOP", date(2026, 12, 14))
+        self.assertEqual(lal_ids, {"1"})
+        self.assertEqual(nop_ids, {"2"})
+        self.assertEqual(set(lal_rows["TEAM_ABBREVIATION"]), {"LAL"})
+        self.assertEqual(set(nop_rows["TEAM_ABBREVIATION"]), {"NOP"})
 
 
 if __name__ == "__main__":
