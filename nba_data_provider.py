@@ -464,6 +464,21 @@ def _fetch_current_roster_ids(teams: list[dict], timeout: float, workers: int) -
     return result
 
 
+def _filter_player_rows_to_current_rosters(player_df: pd.DataFrame, teams: list[dict], rosters: dict[str, set[str]]) -> pd.DataFrame:
+    """Keep only player-game rows whose team/player pair is on that team's current roster."""
+    if player_df is None or player_df.empty:
+        return pd.DataFrame(columns=list(player_df.columns) if player_df is not None else [])
+    team_ids = {_abbr(team): str(team.get("id") or "").strip() for team in teams}
+    allowed = {
+        (team_ids.get(abbr, ""), str(player_id))
+        for abbr, player_ids in rosters.items()
+        for player_id in player_ids
+        if team_ids.get(abbr, "")
+    }
+    keys = list(zip(player_df["TEAM_ID"].astype(str), player_df["PLAYER_ID"].astype(str)))
+    return player_df.loc[[key in allowed for key in keys]].copy().reset_index(drop=True)
+
+
 def fetch_espn_season_logs(season: str, cache_dir: str | Path, games_per_team: int = 20,
                            workers: int = 8, timeout: float = 7.0) -> tuple[pd.DataFrame, pd.DataFrame, dict]:
     """Construye logs por boxscore para los últimos N partidos completados de cada equipo."""
@@ -555,19 +570,8 @@ def fetch_espn_season_logs(season: str, cache_dir: str | Path, games_per_team: i
         # contra el roster vigente de ESPN para impedir que un atleta etiquetado
         # en el equipo equivocado contamine la rotación.
         current_rosters = _fetch_current_roster_ids(teams, timeout=timeout, workers=workers)
-        allowed_pairs = {
-            (str(team_id), player_id)
-            for abbr, player_ids in current_rosters.items()
-            for team_id in [next((str(t.get("id")) for t in teams if _abbr(t) == abbr), "")]
-            for player_id in player_ids
-        }
         before_roster_filter = len(player_df)
-        player_df = player_df.loc[
-            player_df.apply(
-                lambda row: (str(row["TEAM_ID"]), str(row["PLAYER_ID"])) in allowed_pairs,
-                axis=1,
-            )
-        ].copy()
+        player_df = _filter_player_rows_to_current_rosters(player_df, teams, current_rosters)
         LOG.info(
             "Roster membership validation: %s/%s player rows retained",
             len(player_df), before_roster_filter,
