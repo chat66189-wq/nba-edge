@@ -1584,8 +1584,8 @@ def _prediction_table(preds: List[dict]) -> pd.DataFrame:
         records.append({
             "Partido": f"{p['home_name']} vs {p['away_name']}",
             "P(Local)": p["home_win_prob"], "P(Visita)": p["away_win_prob"],
-            "Hándicap local · línea .5": format_matchup_handicap_lines(p["fair_handicap_home"])[0],
-            "Hándicap visitante · línea .5": format_matchup_handicap_lines(p["fair_handicap_home"])[1],
+            "Hándicap local · línea .5": format_matchup_handicap_lines(float(h["PTS"]) - float(a["PTS"]))[0],
+            "Hándicap visitante · línea .5": format_matchup_handicap_lines(float(h["PTS"]) - float(a["PTS"]))[1],
             "Puntos local": h["PTS"], "Puntos visita": a["PTS"], "Total puntos": t["PTS"],
             "REB local": h["REB"], "REB visita": a["REB"],
             "AST local": h["AST"], "AST visita": a["AST"],
@@ -1889,7 +1889,7 @@ if data_ready:
                     m1, m2, m3, m4 = st.columns(4)
                     m1.metric("Puntos proyectados", f"{p['home_prediction']['PTS']:.1f} – {p['away_prediction']['PTS']:.1f}")
                     m2.metric("Total", f"{p['total_prediction']['PTS']:.1f}")
-                    home_line, away_line = format_matchup_handicap_lines(p["fair_handicap_home"])
+                    home_line, away_line = format_matchup_handicap_lines(float(p["home_prediction"]["PTS"]) - float(p["away_prediction"]["PTS"]))
                     m3.metric(f"Hándicap · {p['home_name']}", home_line)
                     st.caption(f"{p['away_name']}: {away_line} · Negativo = favorito; positivo = underdog.")
                     m4.metric("Probabilidad OT", f"{p['ot_probability']:.1%}")
