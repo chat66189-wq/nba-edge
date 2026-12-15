@@ -12,13 +12,14 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import os
 from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import pandas as pd
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parent
 CACHE = ROOT / "nba_data_cache"
 CACHE.mkdir(parents=True, exist_ok=True)
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -65,7 +66,7 @@ def _stats_api(season: str, timeout: int) -> tuple[pd.DataFrame, pd.DataFrame]:
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--games-per-team", type=int, default=20)
+    parser.add_argument("--games-per-team", type=int, default=int(os.getenv("GAMES_PER_TEAM", "25")) )
     parser.add_argument("--workers", type=int, default=10)
     parser.add_argument("--nba-timeout", type=int, default=12)
     parser.add_argument("--force-espn", action="store_true")
@@ -139,8 +140,16 @@ def main() -> int:
     manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
     if failures:
         LOG.error("Temporadas con errores: %s", " | ".join(failures))
-    # Succeed if at least one season could be refreshed; the app can use prior season snapshots.
-    if not any((CACHE / f"team_gamelog_{s.replace('-', '_')}.csv").exists() for s in seasons):
+    # No informar éxito si alguna de las dos temporadas falló: evita dejar una caché
+    # parcialmente actualizada y un workflow verde por la mera existencia de CSV antiguos.
+    if failures:
+        return 1
+    expected = [
+        CACHE / f"team_gamelog_{s.replace('-', '_')}.csv"
+        for s in seasons
+    ]
+    if not all(path.exists() and path.stat().st_size > 0 for path in expected):
+        LOG.error("Faltan archivos de caché válidos para una o más temporadas.")
         return 1
     return 0
 
