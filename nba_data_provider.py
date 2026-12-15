@@ -387,10 +387,25 @@ def _parse_summary(payload: dict, event: dict) -> tuple[list[dict], list[dict]]:
     return team_rows, player_rows
 
 
+def espn_season_year(season: str) -> int:
+    """ESPN etiqueta temporadas NBA por el año en que terminan (2026 = 2025-26)."""
+    match = re.fullmatch(r"(\d{4})-(\d{2})", str(season).strip())
+    if not match:
+        raise ValueError(f"Temporada NBA inválida: {season!r}; se esperaba YYYY-YY.")
+    start = int(match.group(1))
+    end = (start // 100) * 100 + int(match.group(2))
+    if end <= start:
+        end += 100
+    if end != start + 1:
+        raise ValueError(f"Temporada NBA inconsistente: {season!r}.")
+    return end
+
+
 def fetch_espn_season_logs(season: str, cache_dir: str | Path, games_per_team: int = 20,
                            workers: int = 8, timeout: float = 7.0) -> tuple[pd.DataFrame, pd.DataFrame, dict]:
     """Construye logs por boxscore para los últimos N partidos completados de cada equipo."""
     start_year = int(str(season)[:4])
+    espn_year = espn_season_year(season)
     cache = Path(cache_dir)
     cache.mkdir(parents=True, exist_ok=True)
     team_path = cache / f"team_gamelog_{season.replace('-', '_')}.csv"
@@ -411,7 +426,7 @@ def fetch_espn_season_logs(season: str, cache_dir: str | Path, games_per_team: i
         url = f"{BASE}/teams/{team_id}/schedule"
         payload = _get_json(
             url,
-            params={"season": start_year, "seasontype": 2},
+            params={"season": espn_year, "seasontype": 2},
             timeout=timeout,
         )
         events = payload.get("events", []) or []
@@ -420,7 +435,7 @@ def fetch_espn_season_logs(season: str, cache_dir: str | Path, games_per_team: i
         if not events:
             LOG.warning(
                 "ESPN schedule vacío para %s (id=%s, season=%s); claves=%s",
-                abbr, team_id, start_year, sorted(payload.keys()),
+                abbr, team_id, espn_year, sorted(payload.keys()),
             )
         elif not done:
             statuses = sorted({
@@ -431,7 +446,7 @@ def fetch_espn_season_logs(season: str, cache_dir: str | Path, games_per_team: i
             LOG.warning(
                 "ESPN no marcó partidos finalizados para %s (id=%s, season=%s); "
                 "eventos=%s, estados=%s",
-                abbr, team_id, start_year, len(events), statuses,
+                abbr, team_id, espn_year, len(events), statuses,
             )
         return abbr, done[-max(1, int(games_per_team)):]
 
@@ -474,9 +489,20 @@ def fetch_espn_season_logs(season: str, cache_dir: str | Path, games_per_team: i
     player_df = pd.DataFrame(player_rows, columns=PLAYER_COLUMNS)
     if not team_df.empty:
         team_df = team_df.drop_duplicates(["GAME_ID", "TEAM_ABBREVIATION"]).sort_values(["GAME_DATE", "GAME_ID"])
-        # Validate minimum schema before replacing a previously good cache.
+        # Validate minimum schema and season dates before replacing a previously good cache.
         if len(team_df) < 100 or team_df["TEAM_ABBREVIATION"].nunique() < 20:
             raise RuntimeError(f"Fallback ESPN insuficiente: {len(team_df)} filas, {team_df['TEAM_ABBREVIATION'].nunique()} equipos.")
+        parsed_dates = pd.to_datetime(team_df["GAME_DATE"], errors="coerce")
+        season_start = pd.Timestamp(f"{start_year}-07-01")
+        season_end = pd.Timestamp(f"{start_year + 1}-06-30")
+        outside = parsed_dates.isna() | (parsed_dates < season_start) | (parsed_dates > season_end)
+        if outside.any():
+            examples = team_df.loc[outside, "GAME_DATE"].astype(str).head(5).tolist()
+            raise RuntimeError(
+                f"ESPN devolvió {int(outside.sum())} filas fuera de la temporada {season} "
+                f"(ventana {season_start.date()} a {season_end.date()}); ejemplos={examples}. "
+                f"Se solicitó season={espn_year}."
+            )
         team_df.to_csv(team_path, index=False)
     if not player_df.empty:
         player_df = player_df.drop_duplicates(["GAME_ID", "PLAYER_ID"]).sort_values(["GAME_DATE", "TEAM_ABBREVIATION"])
