@@ -1844,7 +1844,7 @@ if data_ready:
                         team_code = resolve_team(team_name)["abbreviation"]
                         if normalize_team_abbreviation(rr.get("TEAM_ABBREVIATION", team_code)) != normalize_team_abbreviation(team_code):
                             continue
-                        status_rows.append({"Partido": f"{home_name} vs {away_name}", "Equipo": team_code, "Jugador": rr.get("PLAYER_NAME", ""),
+                        status_rows.append({"Partido": f"{matchup_names[0]} vs {matchup_names[1]}", "Equipo": team_code, "Jugador": rr.get("PLAYER_NAME", ""),
                                             "Estado": rr.get("Status"), "Minutos recientes": rr.get("MIN", 0),
                                             "PTS": rr.get("PTS", 0), "REB": rr.get("REB", 0),
                                             "AST": rr.get("AST", 0), "3PM": rr.get("FG3M", 0)})
