@@ -60,7 +60,8 @@ from nba_api.stats.static import teams as nba_teams
 from nba_data_provider import fetch_espn_schedule, fetch_espn_season_logs
 from nba_injury_parser import parse_injury_report_text
 from nba_roster import (current_team_player_history, normalize_team_abbreviation,
-                        filter_injury_rows_for_team, points_from_boxscore_means)
+                        filter_injury_rows_for_team, points_from_boxscore_means,
+                        build_matchup_status_rows)
 
 
 # =============================================================================
@@ -549,8 +550,20 @@ def team_player_table(player_rows: pd.DataFrame, team_abbr: str, day: date,
     current_season_ids = set(
         team_history.loc[team_history["GAME_DATE"] >= season_start, "PLAYER_ID"].astype(str)
     )
-    current_team_rows = eligible.loc[eligible["PLAYER_ID"].isin(active_ids)].copy()
-    all_by_name = {normalize_player_name(g.iloc[-1]["PLAYER_NAME"]): g for _, g in current_team_rows.groupby("PLAYER_ID")}
+    team_code = normalize_team_abbreviation(team_abbr)
+    # El fallback por nombre se limita primero a la franquicia confirmada por
+    # el reporte oficial; nunca se busca el nombre en logs de otras franquicias.
+    report_history = eligible.loc[
+        eligible["TEAM_ABBREVIATION"].map(normalize_team_abbreviation).eq(team_code)
+    ].copy()
+    if report_names:
+        report_history = report_history.loc[
+            report_history["PLAYER_NAME"].map(normalize_player_name).isin(report_names)
+        ]
+    all_by_name = {}
+    for _, player_group in report_history.sort_values("GAME_DATE").groupby("PLAYER_ID"):
+        last_row = player_group.iloc[-1]
+        all_by_name[normalize_player_name(last_row["PLAYER_NAME"])] = player_group
     for player_id in active_ids & current_season_ids:
         group = grouped_players.get(str(player_id))
         if group is None or group.empty:
@@ -1831,28 +1844,22 @@ if data_ready:
                             player_rows, injury_report, at["abbreviation"], f"inj_{app_day}_{match_idx}_away"
                         )
 
-            # Resumen explícito de estados que afectarán la simulación.
-            status_rows = []
-            for key, table_inj in edited_injuries.items():
-                if table_inj is None or table_inj.empty:
-                    continue
-                for _, rr in table_inj.iterrows():
-                    if str(rr.get("Status", "Activo")).upper() in ("OUT", "GTD"):
-                        match_idx_text, side_code = key.rsplit("_", 1)
-                        matchup_names = matchups[int(match_idx_text)]
-                        team_name = matchup_names[0] if side_code == "H" else matchup_names[1]
-                        team_code = resolve_team(team_name)["abbreviation"]
-                        if normalize_team_abbreviation(rr.get("TEAM_ABBREVIATION", team_code)) != normalize_team_abbreviation(team_code):
-                            continue
-                        status_rows.append({"Partido": f"{matchup_names[0]} vs {matchup_names[1]}", "Equipo": team_code, "Jugador": rr.get("PLAYER_NAME", ""),
-                                            "Estado": rr.get("Status"), "Minutos recientes": rr.get("MIN", 0),
-                                            "PTS": rr.get("PTS", 0), "REB": rr.get("REB", 0),
-                                            "AST": rr.get("AST", 0), "3PM": rr.get("FG3M", 0)})
-            if status_rows:
-                st.warning("Jugadores marcados OUT/GTD: revisá esta lista antes de calcular y aceptar cualquier pick.")
-                st.dataframe(pd.DataFrame(status_rows).round(1), hide_index=True, use_container_width=True)
+            # El resumen muestra un solo cruce a la vez; no mezcla bajas de
+            # otros partidos de la pizarra.
+            selected_matchup_index = st.selectbox(
+                "Partido para revisar el resumen OUT/GTD",
+                options=list(range(len(matchups))),
+                format_func=lambda idx: f"{matchups[idx][0]} vs. {matchups[idx][1]}",
+                key="injury_summary_matchup",
+            )
+            status_df = build_matchup_status_rows(
+                edited_injuries, matchups, selected_matchup_index
+            )
+            if not status_df.empty:
+                st.warning("Jugadores OUT/GTD del partido seleccionado:")
+                st.dataframe(status_df.round(1), hide_index=True, use_container_width=True)
             else:
-                st.info("No hay jugadores marcados OUT/GTD en los partidos seleccionados.")
+                st.info("No hay jugadores OUT/GTD en el partido seleccionado.")
             go = st.button("CALCULAR PROYECCIONES Y TOP CANDIDATOS", type="primary", use_container_width=True)
             if go:
                 predictions = []
