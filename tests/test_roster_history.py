@@ -115,7 +115,7 @@ class RosterHistoryTests(unittest.TestCase):
 
     def test_current_roster_and_averages_exclude_previous_season_rows(self):
         rows = pd.DataFrame([
-            {"PLAYER_ID": "1", "PLAYER_NAME": "Old Laker", "TEAM_ABBREVIATION": "LAL", "GAME_DATE": "2026-11-10", "GAME_ID": "old1", "MIN": 38, "PTS": 30},
+            {"PLAYER_ID": "1", "PLAYER_NAME": "Old Laker", "TEAM_ABBREVIATION": "LAL", "GAME_DATE": "2026-04-10", "GAME_ID": "old1", "MIN": 38, "PTS": 30},
             {"PLAYER_ID": "2", "PLAYER_NAME": "Traded Player", "TEAM_ABBREVIATION": "LAL", "GAME_DATE": "2026-11-11", "GAME_ID": "old2", "MIN": 35, "PTS": 25},
             {"PLAYER_ID": "2", "PLAYER_NAME": "Traded Player", "TEAM_ABBREVIATION": "NOP", "GAME_DATE": "2026-11-20", "GAME_ID": "new1", "MIN": 30, "PTS": 18},
             {"PLAYER_ID": "3", "PLAYER_NAME": "Current Laker", "TEAM_ABBREVIATION": "LAL", "GAME_DATE": "2026-11-21", "GAME_ID": "new2", "MIN": 32, "PTS": 22},
