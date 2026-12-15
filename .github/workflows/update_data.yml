@@ -25,6 +25,11 @@ on:
 permissions:
   contents: write
 
+# Evita que actualizaciones simultáneas de CSV compitan al hacer push a main.
+concurrency:
+  group: update-nba-data-cache-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   update-cache:
     runs-on: ubuntu-latest
