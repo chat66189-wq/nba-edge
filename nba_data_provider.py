@@ -21,9 +21,17 @@ import requests
 LOG = logging.getLogger("nba_data_provider")
 BASE = "https://site.api.espn.com/apis/site/v2/sports/basketball/nba"
 HEADERS = {
-    "User-Agent": "Mozilla/5.0 (compatible; NBAEdge/1.0; +https://streamlit.io)",
-    "Accept": "application/json,text/plain,*/*",
+    "User-Agent": (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+        "AppleWebKit/537.36 (KHTML, like Gecko) "
+        "Chrome/131.0.0.0 Safari/537.36"
+    ),
+    "Accept": "application/json, text/plain, */*",
+    "Referer": "https://www.espn.com/",
+    "Origin": "https://www.espn.com",
 }
+SESSION = requests.Session()
+SESSION.headers.update(HEADERS)
 
 # ESPN occasionally uses abbreviations that differ from NBA.com.
 ESPN_TO_NBA = {
@@ -56,12 +64,34 @@ PLAYER_COLUMNS = [
 
 
 def _get_json(url: str, params: dict | None = None, timeout: float = 7.0) -> dict:
-    response = requests.get(url, params=params, headers=HEADERS, timeout=(3.0, timeout))
-    response.raise_for_status()
-    payload = response.json()
-    if not isinstance(payload, dict):
-        raise ValueError("ESPN devolvió un JSON inesperado.")
-    return payload
+    """GET JSON con sesión persistente, cabeceras de navegador y reintentos acotados.
+
+    Un 403 puede ser un bloqueo de ESPN a la IP de salida; los reintentos no
+    garantizan evitarlo, pero permiten recuperarse de respuestas transitorias.
+    """
+    attempts = 4
+    last_error: Exception | None = None
+    for attempt in range(attempts):
+        try:
+            response = SESSION.get(url, params=params, timeout=(5.0, timeout))
+            if response.status_code in {403, 429, 500, 502, 503, 504}:
+                response.raise_for_status()
+            response.raise_for_status()
+            payload = response.json()
+            if not isinstance(payload, dict):
+                raise ValueError("ESPN devolvió un JSON inesperado.")
+            return payload
+        except (requests.RequestException, ValueError) as exc:
+            last_error = exc
+            if attempt >= attempts - 1:
+                break
+            delay = min(2 ** attempt, 8)
+            LOG.warning(
+                "ESPN request falló (intento %s/%s): %s. Reintentando en %ss.",
+                attempt + 1, attempts, exc, delay,
+            )
+            time.sleep(delay)
+    raise RuntimeError(f"No se pudo obtener JSON de ESPN tras {attempts} intentos: {last_error}") from last_error
 
 
 def _get_team_entries(payload: dict) -> list[dict]:
