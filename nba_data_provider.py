@@ -413,6 +413,59 @@ def espn_season_year(season: str) -> int:
     return end
 
 
+
+def _parse_roster_player_ids(payload: dict) -> set[str]:
+    """Extract ESPN athlete IDs from flat or position-grouped roster payloads."""
+    ids: set[str] = set()
+    athletes = payload.get("athletes", []) or []
+    for item in athletes:
+        if not isinstance(item, dict):
+            continue
+        nested = item.get("items")
+        if isinstance(nested, list):
+            for athlete in nested:
+                if isinstance(athlete, dict) and athlete.get("id"):
+                    ids.add(str(athlete["id"]).strip())
+        elif item.get("id"):
+            ids.add(str(item["id"]).strip())
+    return {value for value in ids if value}
+
+
+def _fetch_current_roster_ids(teams: list[dict], timeout: float, workers: int) -> dict[str, set[str]]:
+    """Fetch current ESPN roster membership for every NBA franchise."""
+    def load(team: dict) -> tuple[str, set[str]]:
+        team_id = str(team.get("id") or "").strip()
+        abbr = _abbr(team)
+        if not team_id or not abbr:
+            raise ValueError(f"Equipo ESPN sin ID/abreviatura para validar roster: {team!r}")
+        payload = _get_json(f"{BASE}/teams/{team_id}/roster", params={"limit": 500}, timeout=timeout)
+        ids = _parse_roster_player_ids(payload)
+        if len(ids) < 8:
+            raise RuntimeError(f"Roster ESPN insuficiente para {abbr}: {len(ids)} jugadores.")
+        return abbr, ids
+
+    result: dict[str, set[str]] = {}
+    errors: list[str] = []
+    with cf.ThreadPoolExecutor(max_workers=min(workers, 12)) as pool:
+        futures = {pool.submit(load, team): team for team in teams}
+        for future in cf.as_completed(futures):
+            try:
+                abbr, ids = future.result()
+                result[abbr] = ids
+            except Exception as exc:
+                team = futures[future]
+                errors.append(f"{team.get('abbreviation')}: {exc}")
+    if len(result) < 25:
+        raise RuntimeError(
+            f"No se pudo verificar el roster actual de al menos 25 franquicias "
+            f"({len(result)}/30). No se publicará una caché de jugadores sin validar. "
+            + " | ".join(errors[:5])
+        )
+    if errors:
+        LOG.warning("Roster actual no disponible para %s equipos: %s", len(errors), " | ".join(errors[:5]))
+    return result
+
+
 def fetch_espn_season_logs(season: str, cache_dir: str | Path, games_per_team: int = 20,
                            workers: int = 8, timeout: float = 7.0) -> tuple[pd.DataFrame, pd.DataFrame, dict]:
     """Construye logs por boxscore para los últimos N partidos completados de cada equipo."""
@@ -499,6 +552,30 @@ def fetch_espn_season_logs(season: str, cache_dir: str | Path, games_per_team: i
 
     team_df = pd.DataFrame(team_rows, columns=TEAM_COLUMNS)
     player_df = pd.DataFrame(player_rows, columns=PLAYER_COLUMNS)
+    if not player_df.empty:
+        # La asignación del bloque de boxscore no basta: validamos cada jugador
+        # contra el roster vigente de ESPN para impedir que un atleta etiquetado
+        # en el equipo equivocado contamine la rotación.
+        current_rosters = _fetch_current_roster_ids(teams, timeout=timeout, workers=workers)
+        allowed_pairs = {
+            (str(team_id), player_id)
+            for abbr, player_ids in current_rosters.items()
+            for team_id in [next((str(t.get("id")) for t in teams if _abbr(t) == abbr), "")]
+            for player_id in player_ids
+        }
+        before_roster_filter = len(player_df)
+        player_df = player_df.loc[
+            player_df.apply(
+                lambda row: (str(row["TEAM_ID"]), str(row["PLAYER_ID"])) in allowed_pairs,
+                axis=1,
+            )
+        ].copy()
+        LOG.info(
+            "Roster membership validation: %s/%s player rows retained",
+            len(player_df), before_roster_filter,
+        )
+        if player_df.empty:
+            raise RuntimeError("La validación contra los rosters actuales descartó todos los logs de jugadores.")
     if not team_df.empty:
         team_df = team_df.drop_duplicates(["GAME_ID", "TEAM_ABBREVIATION"]).sort_values(["GAME_DATE", "GAME_ID"])
         # Validate minimum schema and season dates before replacing a previously good cache.
