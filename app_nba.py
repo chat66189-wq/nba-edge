@@ -540,11 +540,17 @@ def team_player_table(player_rows: pd.DataFrame, team_abbr: str, day: date,
                 f"({age_days} días antes de la fecha seleccionada). Revisá la fecha de actualización de caché."
             )
     grouped_players = {str(pid): g for pid, g in team_history.sort_values("GAME_DATE").groupby("PLAYER_ID")}
-    # Si un lesionado no aparece en los últimos meses, se permite incluirlo desde sus últimas
-    # apariciones con esa franquicia cuando figura explícitamente en el reporte oficial.
+    # Para la rotación normal exigimos al menos una aparición en la temporada
+    # seleccionada. Los lesionados sin minutos esta temporada solo se agregan
+    # si el reporte oficial los identifica explícitamente en este equipo.
+    season_start_year = day.year if day.month >= 7 else day.year - 1
+    season_start = pd.Timestamp(year=season_start_year, month=7, day=1)
+    current_season_ids = set(
+        team_history.loc[team_history["GAME_DATE"] >= season_start, "PLAYER_ID"].astype(str)
+    )
     current_team_rows = eligible.loc[eligible["PLAYER_ID"].isin(active_ids)].copy()
     all_by_name = {normalize_player_name(g.iloc[-1]["PLAYER_NAME"]): g for _, g in current_team_rows.groupby("PLAYER_ID")}
-    for player_id in active_ids:
+    for player_id in active_ids & current_season_ids:
         group = grouped_players.get(str(player_id))
         if group is None or group.empty:
             continue
