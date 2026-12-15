@@ -63,7 +63,7 @@ def apply_report_statuses_to_roster(roster: pd.DataFrame, report: pd.DataFrame, 
         if "," in raw:
             surname, first = [part.strip() for part in raw.split(",", 1)]
             raw = first + " " + surname
-        raw = re.sub(r"\\b(jr|sr|ii|iii|iv)\\.?\\b", "", raw, flags=re.I)
+        raw = re.sub(r"\b(jr|sr|ii|iii|iv)\.?\b", "", raw, flags=re.I)
         raw = unicodedata.normalize("NFKD", raw).encode("ascii", "ignore").decode().lower()
         return re.sub(r"[^a-z0-9]", "", raw)
     status_map = {key(row["PLAYER_NAME"]): str(row["Status"]) for _, row in report_team.iterrows() if key(row["PLAYER_NAME"])}
