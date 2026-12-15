@@ -1,6 +1,16 @@
 name: Update NBA data cache
 
 on:
+  push:
+    branches: [main]
+    paths:
+      - 'app_nba.py'
+      - 'nba_data_provider.py'
+      - 'nba_roster.py'
+      - 'nba_injury_parser.py'
+      - 'update_data.py'
+      - 'tests/**'
+      - '.github/workflows/update_data.yml'
   schedule:
     # 14:17 UTC = 11:17 AM Argentina
     - cron: '17 14 * * *'
