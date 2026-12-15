@@ -61,7 +61,8 @@ from nba_data_provider import fetch_espn_schedule, fetch_espn_season_logs
 from nba_injury_parser import parse_injury_report_text
 from nba_roster import (current_team_player_history, normalize_team_abbreviation,
                         filter_injury_rows_for_team, points_from_boxscore_means,
-                        build_matchup_status_rows, displayed_total_from_sides)
+                        build_matchup_status_rows, displayed_total_from_sides,
+                        apply_report_statuses_to_roster)
 
 
 # =============================================================================
@@ -673,28 +674,7 @@ def fetch_official_injury_report(day: date) -> Tuple[pd.DataFrame, str, str]:
 
 
 def apply_report_defaults(player_table: pd.DataFrame, report: pd.DataFrame, team_abbr: str) -> pd.DataFrame:
-    table = player_table.copy()
-    if table.empty:
-        return table
-    team_code = normalize_team_abbreviation(team_abbr)
-    if not report.empty and {"TEAM_ABBREVIATION", "PLAYER_NAME", "Status"}.issubset(report.columns):
-        report_codes = report["TEAM_ABBREVIATION"].map(normalize_team_abbreviation)
-        report_team = report.loc[report_codes == team_code]
-    else:
-        report_team = pd.DataFrame()
-    status_map: Dict[str, str] = {}
-    for _, r in report_team.iterrows():
-        status_map[normalize_player_name(r["PLAYER_NAME"])] = r["Status"]
-    for i, row in table.iterrows():
-        key = normalize_player_name(row["PLAYER_NAME"])
-        if key in status_map:
-            table.at[i, "Status"] = status_map[key]
-    return table
-
-
-# =============================================================================
-# MODELOS, CALIBRACIÓN Y SIMULACIÓN MULTIVARIADA CON OT
-# =============================================================================
+    return apply_report_statuses_to_roster(player_table, report, team_abbr)
 
 
 def make_regression_pipeline() -> Pipeline:
