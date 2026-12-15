@@ -101,6 +101,16 @@ def build_matchup_status_rows(
     return pd.DataFrame(rows, columns=columns)
 
 
+def has_valid_visible_player_stats(row: pd.Series | dict) -> bool:
+    """Reject empty/incomplete player rows that would display 0 in every key stat."""
+    try:
+        minutes = float(row.get("MIN", 0) or 0)
+        visible = [float(row.get(key, 0) or 0) for key in ("PTS", "REB", "AST", "FG3M")]
+    except (TypeError, ValueError):
+        return False
+    return minutes >= 3.0 and all(pd.notna(value) and value >= 0 for value in visible) and sum(visible) > 0
+
+
 def displayed_total_from_sides(local_value: float, away_value: float, decimals: int = 1) -> float:
     """Total consistent with the rounded local and away values shown in the UI."""
     local_display = round(float(local_value), decimals)
