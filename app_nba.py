@@ -59,7 +59,7 @@ from nba_api.stats.endpoints import leaguegamelog
 from nba_api.stats.static import teams as nba_teams
 from nba_data_provider import fetch_espn_schedule, fetch_espn_season_logs
 from nba_injury_parser import parse_injury_report_text
-from nba_roster import current_team_player_history
+from nba_roster import current_team_player_history, normalize_team_abbreviation
 
 
 # =============================================================================
@@ -385,7 +385,7 @@ def build_team_game_rows(raw: pd.DataFrame) -> pd.DataFrame:
     df = raw.copy()
     df["GAME_ID"] = df["GAME_ID"].astype(str).str.zfill(10)
     df["GAME_DATE"] = pd.to_datetime(df["GAME_DATE"], errors="coerce").dt.normalize()
-    df["TEAM_ABBREVIATION"] = df["TEAM_ABBREVIATION"].astype(str).str.upper()
+    df["TEAM_ABBREVIATION"] = df["TEAM_ABBREVIATION"].map(normalize_team_abbreviation)
     df["MIN_NUM"] = df["MIN"].map(parse_minutes)
     for col in TARGETS + ["FGA", "FTA"]:
         df[col] = pd.to_numeric(df[col], errors="coerce")
@@ -526,7 +526,9 @@ def team_player_table(player_rows: pd.DataFrame, team_abbr: str, day: date,
         return pd.DataFrame(columns=empty_cols)
     report_names = set()
     if report is not None and not report.empty:
-        report_names = set(report.loc[report["TEAM_ABBREVIATION"].astype(str).str.upper() == team_abbr, "PLAYER_NAME"].map(normalize_player_name))
+        team_code = normalize_team_abbreviation(team_abbr)
+        report_team_codes = report["TEAM_ABBREVIATION"].map(normalize_team_abbreviation)
+        report_names = set(report.loc[report_team_codes == team_code, "PLAYER_NAME"].map(normalize_player_name))
     out = []
     # Primero se usan los jugadores con actividad reciente y su última franquicia coincide.
     if not team_history.empty:
@@ -540,7 +542,8 @@ def team_player_table(player_rows: pd.DataFrame, team_abbr: str, day: date,
     grouped_players = {str(pid): g for pid, g in team_history.sort_values("GAME_DATE").groupby("PLAYER_ID")}
     # Si un lesionado no aparece en los últimos meses, se permite incluirlo desde sus últimas
     # apariciones con esa franquicia cuando figura explícitamente en el reporte oficial.
-    all_by_name = {normalize_player_name(g.iloc[-1]["PLAYER_NAME"]): g for _, g in eligible.groupby("PLAYER_ID")}
+    current_team_rows = eligible.loc[eligible["PLAYER_ID"].isin(active_ids)].copy()
+    all_by_name = {normalize_player_name(g.iloc[-1]["PLAYER_NAME"]): g for _, g in current_team_rows.groupby("PLAYER_ID")}
     for player_id in active_ids:
         group = grouped_players.get(str(player_id))
         if group is None or group.empty:
@@ -1261,8 +1264,8 @@ def predict_match(
         "home_prediction": home_means, "away_prediction": away_means, "total_prediction": total_means,
         "home_win_prob": calibrated_win, "away_win_prob": 1.0 - calibrated_win,
         "expected_margin_home": float(np.mean(sims["margin"])),
-        "fair_handicap_home": -float(np.mean(sims["margin"])),
-        "fair_handicap_away": float(np.mean(sims["margin"])),
+        "fair_handicap_home": float(np.mean(sims["margin"])),
+        "fair_handicap_away": -float(np.mean(sims["margin"])),
         "ot_probability": float(sims["regulation_tie_probability"]),
         "simulations": sims,
         "backtest": engine.backtest,
@@ -1551,6 +1554,7 @@ def _prepare_injury_editor(
         return manual.loc[manual["PLAYER_NAME"].str.strip() != ""].reset_index(drop=True)
 
     visible = table[["PLAYER_NAME", "MIN", "PTS", "REB", "AST", "FG3M", "TOV", "BLK", "USAGE_PROXY", "Status"]].copy()
+    visible = visible.round(1)
     visible = visible.rename(columns={"PLAYER_NAME": "Jugador", "MIN": "Min", "PTS": "PTS", "REB": "REB",
                                       "AST": "AST", "FG3M": "3PM", "TOV": "TOV", "BLK": "BLK",
                                       "USAGE_PROXY": "Uso proxy"})
@@ -1587,7 +1591,7 @@ def _prediction_table(preds: List[dict]) -> pd.DataFrame:
         records.append({
             "Partido": f"{p['home_name']} vs {p['away_name']}",
             "P(Local)": p["home_win_prob"], "P(Visita)": p["away_win_prob"],
-            "Hándicap justo local": p["fair_handicap_home"],
+            "Hándicap justo local (Local − Visitante)": p["fair_handicap_home"],
             "Puntos local": h["PTS"], "Puntos visita": a["PTS"], "Total puntos": t["PTS"],
             "REB local": h["REB"], "REB visita": a["REB"],
             "AST local": h["AST"], "AST visita": a["AST"],
@@ -1812,13 +1816,17 @@ if data_ready:
                     continue
                 for _, rr in table_inj.iterrows():
                     if str(rr.get("Status", "Activo")).upper() in ("OUT", "GTD"):
-                        status_rows.append({"Equipo": key, "Jugador": rr.get("PLAYER_NAME", ""),
+                        match_idx_text, side_code = key.rsplit("_", 1)
+                        matchup_names = matchups[int(match_idx_text)]
+                        team_name = matchup_names[0] if side_code == "H" else matchup_names[1]
+                        team_code = resolve_team(team_name)["abbreviation"]
+                        status_rows.append({"Equipo": team_code, "Jugador": rr.get("PLAYER_NAME", ""),
                                             "Estado": rr.get("Status"), "Minutos recientes": rr.get("MIN", 0),
                                             "PTS": rr.get("PTS", 0), "REB": rr.get("REB", 0),
                                             "AST": rr.get("AST", 0), "3PM": rr.get("FG3M", 0)})
             if status_rows:
                 st.warning("Jugadores marcados OUT/GTD: revisá esta lista antes de calcular y aceptar cualquier pick.")
-                st.dataframe(pd.DataFrame(status_rows), hide_index=True, use_container_width=True)
+                st.dataframe(pd.DataFrame(status_rows).round(1), hide_index=True, use_container_width=True)
             else:
                 st.info("No hay jugadores marcados OUT/GTD en los partidos seleccionados.")
             go = st.button("CALCULAR PROYECCIONES Y TOP CANDIDATOS", type="primary", use_container_width=True)
@@ -1872,6 +1880,7 @@ if data_ready:
             for pct_col in ["P(Local)", "P(Visita)", "P(OT)"]:
                 table[pct_col] = table[pct_col] * 100.0
             pct_cols = ["P(Local)", "P(Visita)", "P(OT)"]
+            table = table.round(1)
             st.dataframe(table, hide_index=True, use_container_width=True,
                          column_config={c: st.column_config.NumberColumn(format="%.1f%%") for c in pct_cols})
             for p in predictions:
@@ -1882,11 +1891,11 @@ if data_ready:
                         stats.append({"Estadística": label, "Local": p["home_prediction"].get(stat, 0),
                                       "Visitante": p["away_prediction"].get(stat, 0),
                                       "Total": p["total_prediction"].get(stat, 0)})
-                    st.dataframe(pd.DataFrame(stats), hide_index=True, use_container_width=True)
+                    st.dataframe(pd.DataFrame(stats).round(1), hide_index=True, use_container_width=True)
                     m1, m2, m3, m4 = st.columns(4)
                     m1.metric("Puntos proyectados", f"{p['home_prediction']['PTS']:.1f} – {p['away_prediction']['PTS']:.1f}")
                     m2.metric("Total", f"{p['total_prediction']['PTS']:.1f}")
-                    m3.metric("Hándicap justo local", f"{p['fair_handicap_home']:+.1f}")
+                    m3.metric("Hándicap justo local (Local − Visitante)", f"{p['fair_handicap_home']:+.1f}")
                     m4.metric("Probabilidad OT", f"{p['ot_probability']:.1%}")
 
     # -------------------------------------------------------------------------
