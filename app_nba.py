@@ -668,7 +668,13 @@ def fetch_official_injury_report(day: date) -> Tuple[pd.DataFrame, str, str]:
             old = pd.read_csv(stale)
             age_h = (time.time() - stale.stat().st_mtime) / 3600
             return old, "", f"Fallback por error de lectura ({exc}); usando reporte guardado hace {age_h:.1f} h. Verificá manualmente."
-        return pd.DataFrame(columns=["TEAM_ABBREVIATION", "PLAYER_NAME", "Status"]), "", f"Reporte NBA no disponible/ilegible: {exc}. Continuá con estados manuales."
+        failed_pdf_url = locals().get("pdf_url", "")
+        return (
+            pd.DataFrame(columns=["TEAM_ABBREVIATION", "PLAYER_NAME", "Status"]),
+            failed_pdf_url,
+            f"Reporte NBA no disponible/ilegible: {exc}. "
+            "Se conserva el enlace al PDF para revisión y podés marcar OUT/GTD manualmente."
+        )
 
 
 def apply_report_defaults(player_table: pd.DataFrame, report: pd.DataFrame, team_abbr: str) -> pd.DataFrame:
