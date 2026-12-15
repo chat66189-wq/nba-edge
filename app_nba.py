@@ -59,7 +59,8 @@ from nba_api.stats.endpoints import leaguegamelog
 from nba_api.stats.static import teams as nba_teams
 from nba_data_provider import fetch_espn_schedule, fetch_espn_season_logs
 from nba_injury_parser import parse_injury_report_text
-from nba_roster import current_team_player_history, normalize_team_abbreviation
+from nba_roster import (current_team_player_history, normalize_team_abbreviation,
+                        filter_injury_rows_for_team, points_from_boxscore_means)
 
 
 # =============================================================================
@@ -505,7 +506,7 @@ def prepare_player_history(raw: pd.DataFrame) -> pd.DataFrame:
         raise ValueError(f"PlayerGameLog/LeagueGameLog no contiene: {missing}")
     df["GAME_DATE"] = pd.to_datetime(df["GAME_DATE"], errors="coerce").dt.normalize()
     df["MIN_NUM"] = df["MIN"].map(parse_minutes)
-    df["TEAM_ABBREVIATION"] = df["TEAM_ABBREVIATION"].astype(str).str.upper()
+    df["TEAM_ABBREVIATION"] = df["TEAM_ABBREVIATION"].map(normalize_team_abbreviation)
     for col in ["PTS", "REB", "AST", "FG3M", "TOV", "BLK", "FGM", "FGA", "FTA", "OREB", "DREB", "FTM"]:
         if col not in df.columns:
             df[col] = 0.0
@@ -1243,6 +1244,8 @@ def predict_match(
     seed: int = RANDOM_SEED, injury_home: Optional[pd.DataFrame] = None, injury_away: Optional[pd.DataFrame] = None,
 ) -> Dict[str, Any]:
     home_team, away_team = resolve_team(home_name), resolve_team(away_name)
+    injury_home = filter_injury_rows_for_team(injury_home, home_team["abbreviation"]) if injury_home is not None else None
+    injury_away = filter_injury_rows_for_team(injury_away, away_team["abbreviation"]) if injury_away is not None else None
     if home_team["id"] == away_team["id"]:
         raise ValueError("El equipo local y visitante deben ser distintos.")
     x = build_future_features(home_team, away_team, engine.train_rows, engine.prediction_day)
@@ -1268,7 +1271,12 @@ def predict_match(
         calibrated_win = float(np.clip(0.65 * raw_win + 0.35 * calibrated_win, 0.001, 0.999))
     home_means = {s: float(np.mean(sims["home"][s])) for s in sims["home"]}
     away_means = {s: float(np.mean(sims["away"][s])) for s in sims["away"]}
+    # El marcador mostrado se reconstruye de los promedios del boxscore visible:
+    # 2*2PM + 3*3PM + FTM. Así no puede divergir de la tabla de tiros.
+    home_means["PTS"] = points_from_boxscore_means(home_means["FG2M"], home_means["FG3M"], home_means["FTM"])
+    away_means["PTS"] = points_from_boxscore_means(away_means["FG2M"], away_means["FG3M"], away_means["FTM"])
     total_means = {s: float(np.mean(sims["total"][s])) for s in sims["total"]}
+    total_means["PTS"] = home_means["PTS"] + away_means["PTS"]
     return {
         "home_name": home_team["full_name"], "away_name": away_team["full_name"],
         "home_abbr": home_team["abbreviation"], "away_abbr": away_team["abbreviation"],
@@ -1562,7 +1570,9 @@ def _prepare_injury_editor(
             "BLK": pd.to_numeric(edited.get("BLK", 0), errors="coerce").fillna(0),
             "Status": edited.get("Status", pd.Series(["Activo"] * len(edited))).fillna("Activo"),
         })
-        return manual.loc[manual["PLAYER_NAME"].str.strip() != ""].reset_index(drop=True)
+        manual = manual.loc[manual["PLAYER_NAME"].str.strip() != ""].reset_index(drop=True)
+        manual["TEAM_ABBREVIATION"] = normalize_team_abbreviation(team_abbr)
+        return manual
 
     visible = table[["PLAYER_NAME", "MIN", "PTS", "REB", "AST", "FG3M", "TOV", "BLK", "USAGE_PROXY", "Status"]].copy()
     visible = visible.round(1)
@@ -1579,6 +1589,7 @@ def _prepare_injury_editor(
         },
     )
     merged = table.copy()
+    merged["TEAM_ABBREVIATION"] = normalize_team_abbreviation(team_abbr)
     status_by_name = dict(zip(edited["Jugador"], edited["Status"]))
     merged["Status"] = merged["PLAYER_NAME"].map(status_by_name).fillna("Activo")
     return merged
@@ -1831,7 +1842,9 @@ if data_ready:
                         matchup_names = matchups[int(match_idx_text)]
                         team_name = matchup_names[0] if side_code == "H" else matchup_names[1]
                         team_code = resolve_team(team_name)["abbreviation"]
-                        status_rows.append({"Equipo": team_code, "Jugador": rr.get("PLAYER_NAME", ""),
+                        if normalize_team_abbreviation(rr.get("TEAM_ABBREVIATION", team_code)) != normalize_team_abbreviation(team_code):
+                            continue
+                        status_rows.append({"Partido": f"{home_name} vs {away_name}", "Equipo": team_code, "Jugador": rr.get("PLAYER_NAME", ""),
                                             "Estado": rr.get("Status"), "Minutos recientes": rr.get("MIN", 0),
                                             "PTS": rr.get("PTS", 0), "REB": rr.get("REB", 0),
                                             "AST": rr.get("AST", 0), "3PM": rr.get("FG3M", 0)})
