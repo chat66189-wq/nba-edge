@@ -455,14 +455,12 @@ def _fetch_current_roster_ids(teams: list[dict], timeout: float, workers: int) -
             except Exception as exc:
                 team = futures[future]
                 errors.append(f"{team.get('abbreviation')}: {exc}")
-    if len(result) < 25:
+    if len(result) != len(teams):
         raise RuntimeError(
-            f"No se pudo verificar el roster actual de al menos 25 franquicias "
-            f"({len(result)}/30). No se publicará una caché de jugadores sin validar. "
-            + " | ".join(errors[:5])
+            f"No se pudo verificar el roster actual de todas las franquicias "
+            f"({len(result)}/{len(teams)}). No se publicará una caché de jugadores sin validar. "
+            + " | ".join(errors[:8])
         )
-    if errors:
-        LOG.warning("Roster actual no disponible para %s equipos: %s", len(errors), " | ".join(errors[:5]))
     return result
 
 
