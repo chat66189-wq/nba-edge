@@ -61,7 +61,7 @@ from nba_data_provider import fetch_espn_schedule, fetch_espn_season_logs
 from nba_injury_parser import parse_injury_report_text
 from nba_roster import (current_team_player_history, normalize_team_abbreviation,
                         filter_injury_rows_for_team, points_from_boxscore_means,
-                        build_matchup_status_rows)
+                        build_matchup_status_rows, displayed_total_from_sides)
 
 
 # =============================================================================
@@ -1891,9 +1891,11 @@ if data_ready:
                     stats = []
                     for stat in ["REB", "OREB", "DREB", "AST", "FG3M", "TOV", "BLK", "FG2M", "FTM", "PF"]:
                         label = STAT_LABELS.get(stat, stat)
-                        stats.append({"Estadística": label, "Local": p["home_prediction"].get(stat, 0),
-                                      "Visitante": p["away_prediction"].get(stat, 0),
-                                      "Total": p["total_prediction"].get(stat, 0)})
+                        local_value = round(float(p["home_prediction"].get(stat, 0)), 1)
+                        away_value = round(float(p["away_prediction"].get(stat, 0)), 1)
+                        stats.append({"Estadística": label, "Local": local_value,
+                                      "Visitante": away_value,
+                                      "Total": displayed_total_from_sides(local_value, away_value, 1)})
                     st.dataframe(pd.DataFrame(stats).round(1), hide_index=True, use_container_width=True)
                     m1, m2, m3, m4 = st.columns(4)
                     m1.metric("Puntos proyectados", f"{p['home_prediction']['PTS']:.1f} – {p['away_prediction']['PTS']:.1f}")
