@@ -512,6 +512,7 @@ def fetch_espn_season_logs(season: str, cache_dir: str | Path, games_per_team: i
 
     manifest = {
         "season": season,
+        "espn_season_year": espn_year,
         "source": "ESPN public Site API",
         "updated_at_utc": datetime.now(ZoneInfo("UTC")).isoformat(timespec="seconds"),
         "team_rows": int(len(team_df)), "player_rows": int(len(player_df)),
