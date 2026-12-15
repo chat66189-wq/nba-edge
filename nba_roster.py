@@ -36,6 +36,20 @@ def normalize_team_abbreviation(value: object) -> str:
     return TEAM_NAME_ALIASES.get(name_key, raw)
 
 
+
+def filter_injury_rows_for_team(rows: pd.DataFrame, team_abbr: str) -> pd.DataFrame:
+    """Keep only injury/editor rows explicitly assigned to the requested team."""
+    if rows is None or rows.empty or "TEAM_ABBREVIATION" not in rows.columns:
+        return pd.DataFrame(columns=list(rows.columns) if rows is not None else [])
+    team = normalize_team_abbreviation(team_abbr)
+    codes = rows["TEAM_ABBREVIATION"].map(normalize_team_abbreviation)
+    return rows.loc[codes == team].copy().reset_index(drop=True)
+
+
+def points_from_boxscore_means(two_pm: float, three_pm: float, ftm: float) -> float:
+    """Convert projected made-shot averages into points, without rounding inputs."""
+    return 2.0 * float(two_pm) + 3.0 * float(three_pm) + float(ftm)
+
 def current_team_player_history(
     player_rows: pd.DataFrame,
     team_abbr: str,
