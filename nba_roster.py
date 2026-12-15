@@ -65,17 +65,24 @@ def current_team_player_history(
     if eligible.empty:
         return eligible, set(), eligible
 
-    eligible = eligible.sort_values(["PLAYER_ID", "GAME_DATE"])
-    latest = eligible.groupby("PLAYER_ID", as_index=False).tail(1)
+    eligible = eligible.sort_values(["PLAYER_ID", "GAME_DATE", "GAME_ID"] if "GAME_ID" in eligible.columns else ["PLAYER_ID", "GAME_DATE"])
     team = normalize_team_abbreviation(team_abbr)
+
+    # La asignación se decide exclusivamente con la fecha más reciente de cada
+    # jugador en todo el caché. Si hay dos equipos distintos en esa misma fecha,
+    # el registro es ambiguo y se excluye en vez de duplicarlo en ambos planteles.
+    latest_dates = eligible.groupby("PLAYER_ID")["GAME_DATE"].transform("max")
+    latest_rows = eligible.loc[eligible["GAME_DATE"].eq(latest_dates)].copy()
+    latest_team_counts = latest_rows.groupby("PLAYER_ID")["TEAM_ABBREVIATION"].nunique()
+    unambiguous_ids = set(latest_team_counts.loc[latest_team_counts.eq(1)].index.astype(str))
+    latest = latest_rows.loc[latest_rows["PLAYER_ID"].isin(unambiguous_ids)].drop_duplicates(
+        subset=["PLAYER_ID"], keep="last"
+    )
     active_ids = set(latest.loc[latest["TEAM_ABBREVIATION"] == team, "PLAYER_ID"])
 
-    # ESPN snapshots can omit an older team-change row; never let that make a
-    # team with valid local logs appear empty.
+    # No se recuperan jugadores usando registros antiguos de un equipo: hacerlo
+    # reintroduciría traspasados cuando el caché no tenga una fila reciente local.
     team_rows = eligible.loc[eligible["TEAM_ABBREVIATION"] == team].copy()
-    if not active_ids and not team_rows.empty:
-        team_latest = team_rows.groupby("PLAYER_ID", as_index=False).tail(1)
-        active_ids = set(team_latest["PLAYER_ID"])
     team_history = team_rows.loc[team_rows["PLAYER_ID"].isin(active_ids)].copy()
     if team_history.empty:
         return eligible, active_ids, team_history
