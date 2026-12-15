@@ -46,6 +46,37 @@ def filter_injury_rows_for_team(rows: pd.DataFrame, team_abbr: str) -> pd.DataFr
     return rows.loc[codes == team].copy().reset_index(drop=True)
 
 
+
+def build_matchup_status_rows(
+    edited_injuries: dict,
+    matchups: list[tuple[str, str]],
+    selected_matchup_index: int,
+) -> pd.DataFrame:
+    """Build OUT/GTD summary for one selected matchup only."""
+    columns = ["Partido", "Equipo", "Jugador", "Estado", "Minutos recientes", "PTS", "REB", "AST", "3PM"]
+    if selected_matchup_index < 0 or selected_matchup_index >= len(matchups):
+        return pd.DataFrame(columns=columns)
+    home_name, away_name = matchups[selected_matchup_index]
+    rows = []
+    for side_code, team_name in (("H", home_name), ("A", away_name)):
+        team_code = normalize_team_abbreviation(team_name)
+        table = edited_injuries.get(f"{selected_matchup_index}_{side_code}")
+        if table is None or table.empty or "TEAM_ABBREVIATION" not in table.columns:
+            continue
+        team_rows = table.loc[table["TEAM_ABBREVIATION"].map(normalize_team_abbreviation) == team_code]
+        for _, row in team_rows.iterrows():
+            status = str(row.get("Status", "Activo")).upper()
+            if status not in {"OUT", "GTD"}:
+                continue
+            rows.append({
+                "Partido": f"{home_name} vs {away_name}", "Equipo": team_code,
+                "Jugador": row.get("PLAYER_NAME", ""), "Estado": status,
+                "Minutos recientes": row.get("MIN", 0), "PTS": row.get("PTS", 0),
+                "REB": row.get("REB", 0), "AST": row.get("AST", 0),
+                "3PM": row.get("FG3M", 0),
+            })
+    return pd.DataFrame(rows, columns=columns)
+
 def points_from_boxscore_means(two_pm: float, three_pm: float, ftm: float) -> float:
     """Convert projected made-shot averages into points, without rounding inputs."""
     return 2.0 * float(two_pm) + 3.0 * float(three_pm) + float(ftm)
@@ -82,11 +113,19 @@ def current_team_player_history(
     eligible = eligible.sort_values(["PLAYER_ID", "GAME_DATE", "GAME_ID"] if "GAME_ID" in eligible.columns else ["PLAYER_ID", "GAME_DATE"])
     team = normalize_team_abbreviation(team_abbr)
 
-    # La asignación se decide exclusivamente con la fecha más reciente de cada
-    # jugador en todo el caché. Si hay dos equipos distintos en esa misma fecha,
-    # el registro es ambiguo y se excluye en vez de duplicarlo en ambos planteles.
-    latest_dates = eligible.groupby("PLAYER_ID")["GAME_DATE"].transform("max")
-    latest_rows = eligible.loc[eligible["GAME_DATE"].eq(latest_dates)].copy()
+    # La rotación se construye únicamente con registros de la temporada NBA
+    # correspondiente a la fecha elegida. Los CSV de la temporada anterior no
+    # pueden aportar jugadores ni promedios a las tablas actuales.
+    season_start_year = day.year if day.month >= 7 else day.year - 1
+    season_start = pd.Timestamp(year=season_start_year, month=7, day=1)
+    season_rows = eligible.loc[eligible["GAME_DATE"] >= season_start].copy()
+    if season_rows.empty:
+        return eligible, set(), season_rows
+
+    # La franquicia actual se determina por la aparición más reciente dentro
+    # de esta temporada, nunca por una mezcla de temporadas del caché.
+    latest_dates = season_rows.groupby("PLAYER_ID")["GAME_DATE"].transform("max")
+    latest_rows = season_rows.loc[season_rows["GAME_DATE"].eq(latest_dates)].copy()
     latest_team_counts = latest_rows.groupby("PLAYER_ID")["TEAM_ABBREVIATION"].nunique()
     unambiguous_ids = set(latest_team_counts.loc[latest_team_counts.eq(1)].index.astype(str))
     latest = latest_rows.loc[latest_rows["PLAYER_ID"].isin(unambiguous_ids)].drop_duplicates(
@@ -96,7 +135,7 @@ def current_team_player_history(
 
     # No se recuperan jugadores usando registros antiguos de un equipo: hacerlo
     # reintroduciría traspasados cuando el caché no tenga una fila reciente local.
-    team_rows = eligible.loc[eligible["TEAM_ABBREVIATION"] == team].copy()
+    team_rows = season_rows.loc[season_rows["TEAM_ABBREVIATION"] == team].copy()
     team_history = team_rows.loc[team_rows["PLAYER_ID"].isin(active_ids)].copy()
     if team_history.empty:
         return eligible, active_ids, team_history
