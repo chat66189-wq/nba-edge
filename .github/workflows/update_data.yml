@@ -36,7 +36,7 @@ jobs:
         env:
           GAMES_PER_TEAM: ${{ github.event.inputs.games_per_team || '25' }}
         run: |
-          python update_data.py
+          python update_data.py --force-espn --workers 8 --games-per-team "$GAMES_PER_TEAM"
 
       - name: Commit and push updated cache
         run: |
