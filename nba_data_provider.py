@@ -374,13 +374,37 @@ def fetch_espn_season_logs(season: str, cache_dir: str | Path, games_per_team: i
     per_team_errors: list[str] = []
 
     def load_schedule(team: dict) -> tuple[str, list[dict]]:
-        abbr = str(team.get("abbreviation", "")).lower()
-        url = f"{BASE}/teams/{abbr}/schedule"
-        payload = _get_json(url, params={"season": start_year}, timeout=timeout)
+        # ESPN's team-schedule route is keyed by numeric ESPN team ID, not abbreviation.
+        # Using /teams/{abbr}/schedule can return an empty schedule without an HTTP error.
+        team_id = str(team.get("id", "")).strip()
+        abbr = str(team.get("abbreviation", "")).upper()
+        if not team_id:
+            raise ValueError(f"ESPN no informó ID para el equipo {abbr or team!r}.")
+        url = f"{BASE}/teams/{team_id}/schedule"
+        payload = _get_json(
+            url,
+            params={"season": start_year, "seasontype": 2},
+            timeout=timeout,
+        )
         events = payload.get("events", []) or []
         done = [e for e in events if _event_is_completed(e)]
         done.sort(key=lambda e: str(e.get("date", "")))
-        return abbr.upper(), done[-max(1, int(games_per_team)):]
+        if not events:
+            LOG.warning(
+                "ESPN schedule vacío para %s (id=%s, season=%s); claves=%s",
+                abbr, team_id, start_year, sorted(payload.keys()),
+            )
+        elif not done:
+            statuses = sorted({
+                str(((e.get("status") or {}).get("type") or {}).get("state", "unknown"))
+                for e in events
+            })
+            LOG.warning(
+                "ESPN no marcó partidos finalizados para %s (id=%s, season=%s); "
+                "eventos=%s, estados=%s",
+                abbr, team_id, start_year, len(events), statuses,
+            )
+        return abbr, done[-max(1, int(games_per_team)):]
 
     with cf.ThreadPoolExecutor(max_workers=min(workers, 12)) as pool:
         futures = {pool.submit(load_schedule, team): team for team in teams}
