@@ -37,5 +37,28 @@ class RosterHistoryTests(unittest.TestCase):
         self.assertEqual(nop_rows["TEAM_ABBREVIATION"].unique().tolist(), ["NOP"])
 
 
+    def test_does_not_fallback_to_old_team_when_latest_assignment_is_elsewhere(self):
+        rows = pd.DataFrame([
+            {"PLAYER_ID": "7", "PLAYER_NAME": "Former Laker", "TEAM_ABBREVIATION": "LAL",
+             "GAME_DATE": "2026-03-01", "MIN": 28},
+            {"PLAYER_ID": "7", "PLAYER_NAME": "Former Laker", "TEAM_ABBREVIATION": "NOP",
+             "GAME_DATE": "2026-04-01", "MIN": 28},
+        ])
+        _, ids, team_rows = current_team_player_history(rows, "LAL", date(2026, 12, 14))
+        self.assertEqual(ids, set())
+        self.assertTrue(team_rows.empty)
+
+    def test_ambiguous_latest_team_on_same_date_is_excluded(self):
+        rows = pd.DataFrame([
+            {"PLAYER_ID": "8", "PLAYER_NAME": "Ambiguous Player", "TEAM_ABBREVIATION": "LAL",
+             "GAME_DATE": "2026-04-01", "GAME_ID": "001", "MIN": 20},
+            {"PLAYER_ID": "8", "PLAYER_NAME": "Ambiguous Player", "TEAM_ABBREVIATION": "NOP",
+             "GAME_DATE": "2026-04-01", "GAME_ID": "002", "MIN": 20},
+        ])
+        _, ids, team_rows = current_team_player_history(rows, "LAL", date(2026, 12, 14))
+        self.assertEqual(ids, set())
+        self.assertTrue(team_rows.empty)
+
+
 if __name__ == "__main__":
     unittest.main()
