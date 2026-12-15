@@ -1816,7 +1816,7 @@ if data_ready:
                                        "Probabilidad (%)": probability * 100.0,
                                        "P(OT) (%)": p["ot_probability"] * 100.0,
                                        "Estado": "Candidato · falta cuota/línea"})
-            candidates = pd.DataFrame(candidate_rows).sort_values("Probabilidad", ascending=False)
+            candidates = pd.DataFrame(candidate_rows).sort_values("Probabilidad (%)", ascending=False)
             high = candidates.loc[candidates["Probabilidad"] > 0.58]
             if high.empty:
                 st.info("No hay favoritos por encima del 58%. El modelo no fuerza picks.")
