@@ -77,6 +77,13 @@ def build_matchup_status_rows(
             })
     return pd.DataFrame(rows, columns=columns)
 
+
+def displayed_total_from_sides(local_value: float, away_value: float, decimals: int = 1) -> float:
+    """Total consistent with the rounded local and away values shown in the UI."""
+    local_display = round(float(local_value), decimals)
+    away_display = round(float(away_value), decimals)
+    return round(local_display + away_display, decimals)
+
 def points_from_boxscore_means(two_pm: float, three_pm: float, ftm: float) -> float:
     """Convert projected made-shot averages into points, without rounding inputs."""
     return 2.0 * float(two_pm) + 3.0 * float(three_pm) + float(ftm)
