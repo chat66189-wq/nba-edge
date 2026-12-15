@@ -561,18 +561,9 @@ def team_player_table(player_rows: pd.DataFrame, team_abbr: str, day: date,
         out.append({"PLAYER_ID": str(player_id), "PLAYER_NAME": str(recent.iloc[-1]["PLAYER_NAME"]),
                     "TEAM_ABBREVIATION": team_code, "MIN": minutes, **avg,
                     "USAGE_PROXY": float(usage_proxy), "Status": "Activo"})
-    already = {normalize_player_name(r["PLAYER_NAME"]) for r in out}
-    # Si el reporte oficial confirma un jugador del equipo pero no hay logs de
-    # esta temporada, se muestra sin estadísticas inventadas ni promedios viejos.
-    for name_key in report_names - already:
-        out.append({
-            "PLAYER_ID": f"report_{name_key}", "PLAYER_NAME": report_name_display.get(name_key, name_key),
-            "TEAM_ABBREVIATION": team_code, "MIN": 0.0,
-            "PTS": 0.0, "REB": 0.0, "AST": 0.0, "FG3M": 0.0,
-            "TOV": 0.0, "BLK": 0.0, "FGM": 0.0, "FGA": 0.0,
-            "FTA": 0.0, "OREB": 0.0, "DREB": 0.0, "FTM": 0.0,
-            "USAGE_PROXY": 0.0, "Status": "Activo",
-        })
+    # El PDF solo aporta estados a jugadores ya identificados por logs válidos.
+    # No se crean filas report-only: su extracción tabular puede truncar nombres
+    # y no contiene estadísticas verificables para incorporarlos a la rotación.
     if not out:
         return pd.DataFrame(columns=empty_cols)
     return pd.DataFrame(out).sort_values(["MIN", "USAGE_PROXY"], ascending=False).head(22).reset_index(drop=True)
