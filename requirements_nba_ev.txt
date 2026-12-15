@@ -1,0 +1,10 @@
+streamlit==1.66.0
+pandas>=2.0,<4
+numpy>=1.26,<3
+scikit-learn>=1.4,<2
+plotly>=5.20,<7
+requests>=2.31,<3
+beautifulsoup4>=4.12,<5
+pypdf>=4.2,<7
+nba_api>=1.12,<2
+tzdata>=2024.1
