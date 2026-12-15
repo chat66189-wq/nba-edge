@@ -4,7 +4,7 @@ from datetime import date
 import pandas as pd
 
 from nba_roster import (current_team_player_history, filter_injury_rows_for_team,
-                        points_from_boxscore_means)
+                        points_from_boxscore_means, build_matchup_status_rows)
 
 
 class RosterHistoryTests(unittest.TestCase):
@@ -111,6 +111,54 @@ class RosterHistoryTests(unittest.TestCase):
         self.assertEqual(nop_ids, {"2"})
         self.assertEqual(set(lal_rows["TEAM_ABBREVIATION"]), {"LAL"})
         self.assertEqual(set(nop_rows["TEAM_ABBREVIATION"]), {"NOP"})
+
+
+    def test_current_roster_and_averages_exclude_previous_season_rows(self):
+        rows = pd.DataFrame([
+            {"PLAYER_ID": "1", "PLAYER_NAME": "Old Laker", "TEAM_ABBREVIATION": "LAL", "GAME_DATE": "2026-04-10", "GAME_ID": "old1", "MIN": 38, "PTS": 30},
+            {"PLAYER_ID": "2", "PLAYER_NAME": "Traded Player", "TEAM_ABBREVIATION": "LAL", "GAME_DATE": "2026-04-11", "GAME_ID": "old2", "MIN": 35, "PTS": 25},
+            {"PLAYER_ID": "2", "PLAYER_NAME": "Traded Player", "TEAM_ABBREVIATION": "NOP", "GAME_DATE": "2026-11-20", "GAME_ID": "new1", "MIN": 30, "PTS": 18},
+            {"PLAYER_ID": "3", "PLAYER_NAME": "Current Laker", "TEAM_ABBREVIATION": "LAL", "GAME_DATE": "2026-11-21", "GAME_ID": "new2", "MIN": 32, "PTS": 22},
+        ])
+        _, lal_ids, lal_rows = current_team_player_history(rows, "LAL", date(2026, 12, 14))
+        _, nop_ids, nop_rows = current_team_player_history(rows, "NOP", date(2026, 12, 14))
+        self.assertEqual(lal_ids, {"3"})
+        self.assertEqual(nop_ids, {"2"})
+        self.assertEqual(set(lal_rows["PLAYER_NAME"]), {"Current Laker"})
+        self.assertEqual(set(nop_rows["PLAYER_NAME"]), {"Traded Player"})
+        self.assertTrue((lal_rows["GAME_DATE"] >= pd.Timestamp("2026-07-01")).all())
+        self.assertTrue((nop_rows["GAME_DATE"] >= pd.Timestamp("2026-07-01")).all())
+
+    def test_out_gtd_summary_contains_only_selected_matchup(self):
+        matchups = [
+            ("Los Angeles Lakers", "New Orleans Pelicans"),
+            ("Memphis Grizzlies", "Golden State Warriors"),
+            ("Phoenix Suns", "Atlanta Hawks"),
+            ("Utah Jazz", "Minnesota Timberwolves"),
+        ]
+        edited = {
+            "0_H": pd.DataFrame([
+                {"PLAYER_NAME": "Laker OUT", "TEAM_ABBREVIATION": "LAL", "Status": "OUT", "MIN": 30},
+                {"PLAYER_NAME": "Foreign Bull", "TEAM_ABBREVIATION": "CHI", "Status": "OUT", "MIN": 20},
+            ]),
+            "0_A": pd.DataFrame([
+                {"PLAYER_NAME": "Pelican GTD", "TEAM_ABBREVIATION": "NOP", "Status": "GTD", "MIN": 25},
+            ]),
+            "1_H": pd.DataFrame([
+                {"PLAYER_NAME": "Grizzly OUT", "TEAM_ABBREVIATION": "MEM", "Status": "OUT", "MIN": 28},
+            ]),
+            "2_H": pd.DataFrame([
+                {"PLAYER_NAME": "Sun OUT", "TEAM_ABBREVIATION": "PHX", "Status": "OUT", "MIN": 26},
+            ]),
+            "3_H": pd.DataFrame([
+                {"PLAYER_NAME": "Jazz OUT", "TEAM_ABBREVIATION": "UTA", "Status": "OUT", "MIN": 24},
+            ]),
+        }
+        result = build_matchup_status_rows(edited, matchups, 0)
+        self.assertEqual(set(result["Equipo"]), {"LAL", "NOP"})
+        self.assertEqual(set(result["Jugador"]), {"Laker OUT", "Pelican GTD"})
+        self.assertEqual(set(result["Partido"]), {"Los Angeles Lakers vs New Orleans Pelicans"})
+        self.assertFalse({"MEM", "GSW", "PHX", "ATL", "UTA", "MIN", "CHI"} & set(result["Equipo"]))
 
 
 if __name__ == "__main__":
