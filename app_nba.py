@@ -529,6 +529,14 @@ def team_player_table(player_rows: pd.DataFrame, team_abbr: str, day: date,
         report_names = set(report.loc[report["TEAM_ABBREVIATION"].astype(str).str.upper() == team_abbr, "PLAYER_NAME"].map(normalize_player_name))
     out = []
     # Primero se usan los jugadores con actividad reciente y su última franquicia coincide.
+    if not team_history.empty:
+        cache_as_of = pd.Timestamp(team_history["GAME_DATE"].max())
+        age_days = max(0, (pd.Timestamp(day) - cache_as_of).days)
+        if age_days > 45:
+            st.caption(
+                f"Historial de {team_abbr}: último partido disponible {cache_as_of.date()} "
+                f"({age_days} días antes de la fecha seleccionada). Revisá la fecha de actualización de caché."
+            )
     grouped_players = {str(pid): g for pid, g in team_history.sort_values("GAME_DATE").groupby("PLAYER_ID")}
     # Si un lesionado no aparece en los últimos meses, se permite incluirlo desde sus últimas
     # apariciones con esa franquicia cuando figura explícitamente en el reporte oficial.
