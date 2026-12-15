@@ -60,5 +60,15 @@ class RosterHistoryTests(unittest.TestCase):
         self.assertTrue(team_rows.empty)
 
 
+    def test_normalizes_espn_team_alias_before_assigning_roster(self):
+        rows = pd.DataFrame([
+            {"PLAYER_ID": "9", "PLAYER_NAME": "Pelican", "TEAM_ABBREVIATION": "NO",
+             "GAME_DATE": "2026-11-20", "MIN": 27},
+        ])
+        _, ids, team_rows = current_team_player_history(rows, "NOP", date(2026, 12, 14))
+        self.assertEqual(ids, {"9"})
+        self.assertEqual(team_rows["TEAM_ABBREVIATION"].unique().tolist(), ["NOP"])
+
+
 if __name__ == "__main__":
     unittest.main()
