@@ -525,10 +525,16 @@ def team_player_table(player_rows: pd.DataFrame, team_abbr: str, day: date,
     empty_cols = ["PLAYER_ID", "PLAYER_NAME", "TEAM_ABBREVIATION", "MIN", "PTS", "REB", "AST", "FG3M", "TOV", "BLK", "USAGE_PROXY", "Status"]
     eligible, active_ids, team_history = current_team_player_history(player_rows, team_abbr, day)
     report_names = set()
+    report_name_display: Dict[str, str] = {}
     if report is not None and not report.empty:
         team_code = normalize_team_abbreviation(team_abbr)
         report_team_codes = report["TEAM_ABBREVIATION"].map(normalize_team_abbreviation)
-        report_names = set(report.loc[report_team_codes == team_code, "PLAYER_NAME"].map(normalize_player_name))
+        report_team = report.loc[report_team_codes == team_code]
+        report_name_display = {
+            normalize_player_name(name): str(name).strip()
+            for name in report_team["PLAYER_NAME"].dropna()
+        }
+        report_names = set(report_name_display)
     out = []
     # Primero se usan los jugadores con actividad reciente y su última franquicia coincide.
     if not team_history.empty:
@@ -560,7 +566,7 @@ def team_player_table(player_rows: pd.DataFrame, team_abbr: str, day: date,
     # esta temporada, se muestra sin estadísticas inventadas ni promedios viejos.
     for name_key in report_names - already:
         out.append({
-            "PLAYER_ID": f"report_{name_key}", "PLAYER_NAME": name_key,
+            "PLAYER_ID": f"report_{name_key}", "PLAYER_NAME": report_name_display.get(name_key, name_key),
             "TEAM_ABBREVIATION": team_code, "MIN": 0.0,
             "PTS": 0.0, "REB": 0.0, "AST": 0.0, "FG3M": 0.0,
             "TOV": 0.0, "BLK": 0.0, "FGM": 0.0, "FGA": 0.0,
@@ -1825,7 +1831,7 @@ if data_ready:
                 "Partido para revisar el resumen OUT/GTD",
                 options=list(range(len(matchups))),
                 format_func=lambda idx: f"{matchups[idx][0]} vs. {matchups[idx][1]}",
-                key="injury_summary_matchup",
+                key=f"injury_summary_matchup_{app_day}",
             )
             status_df = build_matchup_status_rows(
                 edited_injuries, matchups, selected_matchup_index
