@@ -522,10 +522,8 @@ def team_player_table(player_rows: pd.DataFrame, team_abbr: str, day: date,
     La asignación del jugador al equipo se determina por su registro más reciente,
     evitando incluir como parte de la rotación a alguien que fue traspasado.
     """
-    empty_cols = ["PLAYER_ID", "PLAYER_NAME", "MIN", "PTS", "REB", "AST", "FG3M", "TOV", "BLK", "USAGE_PROXY", "Status"]
+    empty_cols = ["PLAYER_ID", "PLAYER_NAME", "TEAM_ABBREVIATION", "MIN", "PTS", "REB", "AST", "FG3M", "TOV", "BLK", "USAGE_PROXY", "Status"]
     eligible, active_ids, team_history = current_team_player_history(player_rows, team_abbr, day)
-    if eligible.empty:
-        return pd.DataFrame(columns=empty_cols)
     report_names = set()
     if report is not None and not report.empty:
         team_code = normalize_team_abbreviation(team_abbr)
@@ -541,30 +539,10 @@ def team_player_table(player_rows: pd.DataFrame, team_abbr: str, day: date,
                 f"Historial de {team_abbr}: último partido disponible {cache_as_of.date()} "
                 f"({age_days} días antes de la fecha seleccionada). Revisá la fecha de actualización de caché."
             )
-    grouped_players = {str(pid): g for pid, g in team_history.sort_values("GAME_DATE").groupby("PLAYER_ID")}
-    # Para la rotación normal exigimos al menos una aparición en la temporada
-    # seleccionada. Los lesionados sin minutos esta temporada solo se agregan
-    # si el reporte oficial los identifica explícitamente en este equipo.
-    season_start_year = day.year if day.month >= 7 else day.year - 1
-    season_start = pd.Timestamp(year=season_start_year, month=7, day=1)
-    current_season_ids = set(
-        team_history.loc[team_history["GAME_DATE"] >= season_start, "PLAYER_ID"].astype(str)
-    )
+    grouped_players = {str(pid): g for pid, g in team_history.sort_values("GAME_DATE").groupby("PLAYER_ID")} if not team_history.empty else {}
+    # La rotación normal contiene exclusivamente registros de la temporada actual.
     team_code = normalize_team_abbreviation(team_abbr)
-    # El fallback por nombre se limita primero a la franquicia confirmada por
-    # el reporte oficial; nunca se busca el nombre en logs de otras franquicias.
-    report_history = eligible.loc[
-        eligible["TEAM_ABBREVIATION"].map(normalize_team_abbreviation).eq(team_code)
-    ].copy()
-    if report_names:
-        report_history = report_history.loc[
-            report_history["PLAYER_NAME"].map(normalize_player_name).isin(report_names)
-        ]
-    all_by_name = {}
-    for _, player_group in report_history.sort_values("GAME_DATE").groupby("PLAYER_ID"):
-        last_row = player_group.iloc[-1]
-        all_by_name[normalize_player_name(last_row["PLAYER_NAME"])] = player_group
-    for player_id in active_ids & current_season_ids:
+    for player_id in active_ids:
         group = grouped_players.get(str(player_id))
         if group is None or group.empty:
             continue
@@ -575,23 +553,20 @@ def team_player_table(player_rows: pd.DataFrame, team_abbr: str, day: date,
         avg = {st: float(recent[st].mean()) for st in ["PTS", "REB", "AST", "FG3M", "TOV", "BLK", "FGM", "FGA", "FTA", "OREB", "DREB", "FTM"]}
         usage_proxy = (avg["FGA"] + 0.44 * avg["FTA"] + avg["TOV"]) / max(minutes, 1) * 36.0
         out.append({"PLAYER_ID": str(player_id), "PLAYER_NAME": str(recent.iloc[-1]["PLAYER_NAME"]),
-                    "MIN": minutes, **avg, "USAGE_PROXY": float(usage_proxy), "Status": "Activo"})
+                    "TEAM_ABBREVIATION": team_code, "MIN": minutes, **avg,
+                    "USAGE_PROXY": float(usage_proxy), "Status": "Activo"})
     already = {normalize_player_name(r["PLAYER_NAME"]) for r in out}
+    # Si el reporte oficial confirma un jugador del equipo pero no hay logs de
+    # esta temporada, se muestra sin estadísticas inventadas ni promedios viejos.
     for name_key in report_names - already:
-        group = all_by_name.get(name_key)
-        if group is None or group.empty:
-            continue
-        # Solo usar datos históricos con el mismo equipo; si el jugador cambió de equipo,
-        # el reporte oficial actual tiene prioridad pero no se transfiere su antiguo impacto.
-        team_group = group.loc[group["TEAM_ABBREVIATION"] == team_abbr]
-        if team_group.empty:
-            continue
-        recent = team_group.tail(10)
-        minutes = float(recent["MIN_NUM"].mean())
-        avg = {st: float(recent[st].mean()) for st in ["PTS", "REB", "AST", "FG3M", "TOV", "BLK", "FGM", "FGA", "FTA", "OREB", "DREB", "FTM"]}
-        usage_proxy = (avg["FGA"] + 0.44 * avg["FTA"] + avg["TOV"]) / max(minutes, 1) * 36.0
-        out.append({"PLAYER_ID": str(recent.iloc[-1]["PLAYER_ID"]), "PLAYER_NAME": str(recent.iloc[-1]["PLAYER_NAME"]),
-                    "MIN": minutes, **avg, "USAGE_PROXY": float(usage_proxy), "Status": "Activo"})
+        out.append({
+            "PLAYER_ID": f"report_{name_key}", "PLAYER_NAME": name_key,
+            "TEAM_ABBREVIATION": team_code, "MIN": 0.0,
+            "PTS": 0.0, "REB": 0.0, "AST": 0.0, "FG3M": 0.0,
+            "TOV": 0.0, "BLK": 0.0, "FGM": 0.0, "FGA": 0.0,
+            "FTA": 0.0, "OREB": 0.0, "DREB": 0.0, "FTM": 0.0,
+            "USAGE_PROXY": 0.0, "Status": "Activo",
+        })
     if not out:
         return pd.DataFrame(columns=empty_cols)
     return pd.DataFrame(out).sort_values(["MIN", "USAGE_PROXY"], ascending=False).head(22).reset_index(drop=True)
