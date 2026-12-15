@@ -7,7 +7,7 @@ from typing import Iterable
 
 STATUS_RE = re.compile(r"\b(Questionable|Doubtful|Probable|Available|Out)\b", re.I)
 DATE_RE = re.compile(r"\b\d{1,2}/\d{1,2}/\d{4}\b")
-TIME_RE = re.compile(r"\b\d{1,2}:\d{2}\s*(?:\(ET\)|ET)?\b", re.I)
+TIME_RE = re.compile(r"\b\d{1,2}:\d{2}\b\s*(?:\(ET\)|ET)?", re.I)
 MATCHUP_RE = re.compile(r"\b[A-Z]{2,3}\s*@\s*[A-Z]{2,3}\b", re.I)
 NOT_SUBMITTED_RE = re.compile(r"NOT\s+YET\s+SUBMITTED", re.I)
 
@@ -15,6 +15,7 @@ NOT_SUBMITTED_RE = re.compile(r"NOT\s+YET\s+SUBMITTED", re.I)
 def _clean_cell_text(value: str) -> str:
     value = DATE_RE.sub(" ", value)
     value = TIME_RE.sub(" ", value)
+    value = re.sub(r"\(ET\)", " ", value, flags=re.I)
     value = MATCHUP_RE.sub(" ", value)
     value = re.sub(r"\s+", " ", value)
     return value.strip(" \t-|·:")
