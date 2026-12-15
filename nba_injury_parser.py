@@ -41,6 +41,8 @@ def parse_injury_report_text(text: str, team_aliases: Iterable[tuple[str, str]])
         for team_name, team_abbr in aliases:
             match = re.search(re.escape(team_name), line, re.I)
             if match:
+                if current_team != team_abbr:
+                    pending_player = ""
                 current_team = team_abbr
                 line = (line[:match.start()] + " " + line[match.end():]).strip()
                 break
