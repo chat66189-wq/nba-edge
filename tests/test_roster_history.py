@@ -5,7 +5,8 @@ import pandas as pd
 
 from nba_roster import (current_team_player_history, filter_injury_rows_for_team,
                         points_from_boxscore_means, build_matchup_status_rows,
-                        displayed_total_from_sides, apply_report_statuses_to_roster)
+                        displayed_total_from_sides, apply_report_statuses_to_roster,
+                        has_valid_visible_player_stats)
 
 
 class RosterHistoryTests(unittest.TestCase):
@@ -182,6 +183,26 @@ class RosterHistoryTests(unittest.TestCase):
         self.assertEqual(displayed_total_from_sides(11.94, 13.36), 25.3)
         self.assertEqual(displayed_total_from_sides(42.24, 43.46), 85.7)
         self.assertEqual(displayed_total_from_sides(1.26, 2.24), 3.5)
+
+
+    def test_player_rows_with_all_visible_stats_zero_are_rejected(self):
+        self.assertFalse(has_valid_visible_player_stats({"MIN": 18, "PTS": 0, "REB": 0, "AST": 0, "FG3M": 0}))
+        self.assertFalse(has_valid_visible_player_stats({"MIN": 0, "PTS": 10, "REB": 2, "AST": 1, "FG3M": 1}))
+        self.assertFalse(has_valid_visible_player_stats({"MIN": 20, "PTS": None, "REB": None, "AST": None, "FG3M": None}))
+        self.assertTrue(has_valid_visible_player_stats({"MIN": 18, "PTS": 0, "REB": 3, "AST": 0, "FG3M": 0}))
+        self.assertTrue(has_valid_visible_player_stats({"MIN": 22, "PTS": 12, "REB": 2, "AST": 4, "FG3M": 1}))
+
+    def test_comparison_total_is_exact_sum_of_displayed_one_decimal_values(self):
+        cases = [
+            (11.9, 13.4, 25.3),
+            (42.2, 43.5, 85.7),
+            (0.1, 0.2, 0.3),
+            (2.6, 0.4, 3.0),
+        ]
+        for local, away, expected in cases:
+            total = displayed_total_from_sides(local, away, 1)
+            self.assertEqual(total, expected)
+            self.assertEqual(f"{total:.1f}", f"{(local + away):.1f}")
 
 
 if __name__ == "__main__":
