@@ -47,6 +47,29 @@ def filter_injury_rows_for_team(rows: pd.DataFrame, team_abbr: str) -> pd.DataFr
 
 
 
+
+def apply_report_statuses_to_roster(roster: pd.DataFrame, report: pd.DataFrame, team_abbr: str) -> pd.DataFrame:
+    """Apply report statuses only to existing, fully identified roster rows."""
+    table = roster.copy()
+    if table.empty or report is None or report.empty:
+        return table
+    required = {"TEAM_ABBREVIATION", "PLAYER_NAME", "Status"}
+    if not required.issubset(report.columns) or "PLAYER_NAME" not in table.columns:
+        return table
+    team = normalize_team_abbreviation(team_abbr)
+    report_team = report.loc[report["TEAM_ABBREVIATION"].map(normalize_team_abbreviation).eq(team)]
+    def key(value: object) -> str:
+        raw = str(value or "").strip()
+        if "," in raw:
+            surname, first = [part.strip() for part in raw.split(",", 1)]
+            raw = first + " " + surname
+        raw = re.sub(r"\\b(jr|sr|ii|iii|iv)\\.?\\b", "", raw, flags=re.I)
+        raw = unicodedata.normalize("NFKD", raw).encode("ascii", "ignore").decode().lower()
+        return re.sub(r"[^a-z0-9]", "", raw)
+    status_map = {key(row["PLAYER_NAME"]): str(row["Status"]) for _, row in report_team.iterrows() if key(row["PLAYER_NAME"])}
+    table["Status"] = table["PLAYER_NAME"].map(lambda name: status_map.get(key(name), "Activo"))
+    return table
+
 def build_matchup_status_rows(
     edited_injuries: dict,
     matchups: list[tuple[str, str]],
