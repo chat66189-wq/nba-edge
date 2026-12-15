@@ -6,7 +6,8 @@ import pandas as pd
 from nba_roster import (current_team_player_history, filter_injury_rows_for_team,
                         points_from_boxscore_means, build_matchup_status_rows,
                         displayed_total_from_sides, apply_report_statuses_to_roster,
-                        has_valid_visible_player_stats, half_point_line, format_signed_half_line)
+                        has_valid_visible_player_stats, half_point_line, format_signed_half_line,
+                        format_matchup_handicap_lines)
 
 
 class RosterHistoryTests(unittest.TestCase):
@@ -220,6 +221,25 @@ class RosterHistoryTests(unittest.TestCase):
     def test_half_point_line_rejects_non_finite_projection(self):
         with self.assertRaises(ValueError):
             half_point_line(float("nan"))
+
+
+    def test_handicap_lines_assign_positive_to_home_underdog(self):
+        # Cleveland 103.2 vs San Antonio 111.0: home margin = -7.8.
+        home_line, away_line = format_matchup_handicap_lines(103.2 - 111.0)
+        self.assertEqual(home_line, "+7.5")
+        self.assertEqual(away_line, "-7.5")
+
+    def test_handicap_lines_assign_negative_to_home_favorite(self):
+        home_line, away_line = format_matchup_handicap_lines(118.4 - 110.1)
+        self.assertEqual(home_line, "-8.5")
+        self.assertEqual(away_line, "+8.5")
+
+    def test_equal_projection_has_no_favorite_label(self):
+        self.assertEqual(format_matchup_handicap_lines(0.0), ("-0.5", "-0.5"))
+
+    def test_handicap_lines_reject_non_finite_margin(self):
+        with self.assertRaises(ValueError):
+            format_matchup_handicap_lines(float("inf"))
 
 if __name__ == "__main__":
     unittest.main()
