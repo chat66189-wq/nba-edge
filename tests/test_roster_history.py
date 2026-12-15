@@ -4,7 +4,8 @@ from datetime import date
 import pandas as pd
 
 from nba_roster import (current_team_player_history, filter_injury_rows_for_team,
-                        points_from_boxscore_means, build_matchup_status_rows)
+                        points_from_boxscore_means, build_matchup_status_rows,
+                        displayed_total_from_sides, apply_report_statuses_to_roster)
 
 
 class RosterHistoryTests(unittest.TestCase):
@@ -159,6 +160,28 @@ class RosterHistoryTests(unittest.TestCase):
         self.assertEqual(set(result["Jugador"]), {"Laker OUT", "Pelican GTD"})
         self.assertEqual(set(result["Partido"]), {"Los Angeles Lakers vs New Orleans Pelicans"})
         self.assertFalse({"MEM", "GSW", "PHX", "ATL", "UTA", "MIN", "CHI"} & set(result["Equipo"]))
+
+
+    def test_report_partial_names_do_not_create_or_match_roster_rows(self):
+        roster = pd.DataFrame([
+            {"PLAYER_NAME": "Luka Doncic", "TEAM_ABBREVIATION": "LAL", "PTS": 28.4, "Status": "Activo"},
+            {"PLAYER_NAME": "LeBron James", "TEAM_ABBREVIATION": "LAL", "PTS": 24.1, "Status": "Activo"},
+        ])
+        report = pd.DataFrame([
+            {"PLAYER_NAME": "Luka", "TEAM_ABBREVIATION": "LAL", "Status": "OUT"},
+            {"PLAYER_NAME": "James, LeBron", "TEAM_ABBREVIATION": "LAL", "Status": "GTD"},
+            {"PLAYER_NAME": "Quentin Grimes", "TEAM_ABBREVIATION": "PHI", "Status": "OUT"},
+        ])
+        result = apply_report_statuses_to_roster(roster, report, "LAL")
+        self.assertEqual(len(result), 2)
+        self.assertEqual(result["PLAYER_NAME"].tolist(), ["Luka Doncic", "LeBron James"])
+        self.assertEqual(result["Status"].tolist(), ["Activo", "GTD"])
+        self.assertEqual(result["PTS"].tolist(), [28.4, 24.1])
+
+    def test_displayed_total_equals_sum_of_displayed_team_values(self):
+        self.assertEqual(displayed_total_from_sides(11.94, 13.36), 25.3)
+        self.assertEqual(displayed_total_from_sides(42.24, 43.46), 85.7)
+        self.assertEqual(displayed_total_from_sides(1.26, 2.24), 3.5)
 
 
 if __name__ == "__main__":
