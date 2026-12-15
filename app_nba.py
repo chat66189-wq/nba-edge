@@ -63,6 +63,7 @@ from nba_roster import (current_team_player_history, normalize_team_abbreviation
                         filter_injury_rows_for_team, points_from_boxscore_means,
                         build_matchup_status_rows, displayed_total_from_sides,
                         has_valid_visible_player_stats, half_point_line, format_signed_half_line,
+                        format_matchup_handicap_lines,
                         apply_report_statuses_to_roster)
 
 
@@ -1583,7 +1584,8 @@ def _prediction_table(preds: List[dict]) -> pd.DataFrame:
         records.append({
             "Partido": f"{p['home_name']} vs {p['away_name']}",
             "P(Local)": p["home_win_prob"], "P(Visita)": p["away_win_prob"],
-            "Hándicap justo local (línea .5)": format_signed_half_line(p["fair_handicap_home"]),
+            "Hándicap local · línea .5": format_matchup_handicap_lines(p["fair_handicap_home"])[0],
+            "Hándicap visitante · línea .5": format_matchup_handicap_lines(p["fair_handicap_home"])[1],
             "Puntos local": h["PTS"], "Puntos visita": a["PTS"], "Total puntos": t["PTS"],
             "REB local": h["REB"], "REB visita": a["REB"],
             "AST local": h["AST"], "AST visita": a["AST"],
@@ -1887,7 +1889,9 @@ if data_ready:
                     m1, m2, m3, m4 = st.columns(4)
                     m1.metric("Puntos proyectados", f"{p['home_prediction']['PTS']:.1f} – {p['away_prediction']['PTS']:.1f}")
                     m2.metric("Total", f"{p['total_prediction']['PTS']:.1f}")
-                    m3.metric("Hándicap justo local · línea .5", format_signed_half_line(p["fair_handicap_home"]))
+                    home_line, away_line = format_matchup_handicap_lines(p["fair_handicap_home"])
+                    m3.metric(f"Hándicap · {p['home_name']}", home_line)
+                    st.caption(f"{p['away_name']}: {away_line} · Negativo = favorito; positivo = underdog.")
                     m4.metric("Probabilidad OT", f"{p['ot_probability']:.1%}")
 
     # -------------------------------------------------------------------------
