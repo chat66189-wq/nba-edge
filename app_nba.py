@@ -58,6 +58,8 @@ from sklearn.preprocessing import OneHotEncoder
 from nba_api.stats.endpoints import leaguegamelog
 from nba_api.stats.static import teams as nba_teams
 from nba_data_provider import fetch_espn_schedule, fetch_espn_season_logs
+from nba_injury_parser import parse_injury_report_text
+from nba_roster import current_team_player_history
 
 
 # =============================================================================
@@ -519,19 +521,12 @@ def team_player_table(player_rows: pd.DataFrame, team_abbr: str, day: date,
     evitando incluir como parte de la rotación a alguien que fue traspasado.
     """
     empty_cols = ["PLAYER_ID", "PLAYER_NAME", "MIN", "PTS", "REB", "AST", "FG3M", "TOV", "BLK", "USAGE_PROXY", "Status"]
-    eligible = player_rows.loc[player_rows["GAME_DATE"] < pd.Timestamp(day)].copy()
+    eligible, active_ids, team_history = current_team_player_history(player_rows, team_abbr, day)
     if eligible.empty:
         return pd.DataFrame(columns=empty_cols)
-    eligible = eligible.sort_values(["PLAYER_ID", "GAME_DATE"])
-    last_records = eligible.groupby("PLAYER_ID", as_index=False).tail(1)
-    active_ids = set(last_records.loc[last_records["TEAM_ABBREVIATION"] == team_abbr, "PLAYER_ID"].astype(str))
     report_names = set()
     if report is not None and not report.empty:
-        report_names = set(report.loc[report["TEAM_ABBREVIATION"] == team_abbr, "PLAYER_NAME"].map(normalize_player_name))
-    cutoff = pd.Timestamp(day) - pd.Timedelta(days=180)
-    team_history = eligible.loc[
-        (eligible["TEAM_ABBREVIATION"] == team_abbr) & (eligible["GAME_DATE"] >= cutoff)
-    ].copy()
+        report_names = set(report.loc[report["TEAM_ABBREVIATION"].astype(str).str.upper() == team_abbr, "PLAYER_NAME"].map(normalize_player_name))
     out = []
     # Primero se usan los jugadores con actividad reciente y su última franquicia coincide.
     grouped_players = {str(pid): g for pid, g in team_history.sort_values("GAME_DATE").groupby("PLAYER_ID")}
@@ -630,41 +625,28 @@ def fetch_official_injury_report(day: date) -> Tuple[pd.DataFrame, str, str]:
         pdf_response.raise_for_status()
         from pypdf import PdfReader
         reader = PdfReader(io.BytesIO(pdf_response.content))
-        statuses = []
-        current_team: Optional[str] = None
-        status_re = re.compile(r"\b(Out|Questionable|Doubtful|Probable|Available|Not Yet Submitted)\b", re.I)
+        extracted_texts = []
         for page in reader.pages:
-            text = page.extract_text() or ""
-            for raw_line in text.splitlines():
-                line = re.sub(r"\s+", " ", raw_line).strip()
-                if not line or "Injury Report:" in line or line.lower().startswith("page "):
-                    continue
-                team_abbr, rest = _match_team_prefix_or_substring(line)
-                if team_abbr:
-                    current_team = team_abbr
-                    line = rest
-                # El PDF suele insertar horario y matchup antes del primer jugador
-                # de cada equipo; se eliminan antes de capturar su nombre.
-                line = re.sub(r"^\d{1,2}:\d{2}\s*\(ET\)\s*", "", line, flags=re.I)
-                line = re.sub(r"^[A-Z]{2,3}@[A-Z]{2,3}\s+", "", line, flags=re.I)
-                m_status = status_re.search(line)
-                if not m_status or current_team is None:
-                    continue
-                status_text = m_status.group(1).lower()
-                if "not yet" in status_text:
-                    continue
-                player_name = line[:m_status.start()].strip(" -|·:")
-                # Descarta horarios, enfrentamientos y encabezados.
-                if not player_name or "@" in player_name or re.search(r"\d{1,2}:\d{2}", player_name):
-                    continue
-                if status_text == "out":
-                    status = "OUT"
-                elif status_text in ("questionable", "doubtful"):
-                    status = "GTD"
-                else:
-                    status = "Activo"
-                statuses.append({"TEAM_ABBREVIATION": current_team, "PLAYER_NAME": player_name, "Status": status})
-        result = pd.DataFrame(statuses).drop_duplicates(subset=["TEAM_ABBREVIATION", "PLAYER_NAME"], keep="last")
+            # NBA cambió a un PDF tabular con columnas Team / Player / Current Status.
+            # El modo layout conserva mejor la relación entre celdas; también probamos
+            # el extractor clásico por compatibilidad con ediciones anteriores.
+            try:
+                layout_text = page.extract_text(extraction_mode="layout") or ""
+            except (TypeError, ValueError):
+                layout_text = ""
+            plain_text = page.extract_text() or ""
+            if layout_text:
+                extracted_texts.append(layout_text)
+            if plain_text and plain_text != layout_text:
+                extracted_texts.append(plain_text)
+        statuses = []
+        for extracted in extracted_texts:
+            statuses.extend(parse_injury_report_text(extracted, TEAM_ALIASES))
+        result = pd.DataFrame(statuses)
+        if not result.empty:
+            result = result.drop_duplicates(
+                subset=["TEAM_ABBREVIATION", "PLAYER_NAME"], keep="last"
+            )
         stamp = re.search(pattern, pdf_url)
         report_time = f"{stamp.group(2)}:{stamp.group(3)} {stamp.group(4)} ET" if stamp else "hora no identificada"
         if result.empty:
@@ -1791,7 +1773,9 @@ if data_ready:
         edited_injuries: Dict[str, pd.DataFrame] = {}
         if matchups:
             st.subheader("Lesiones y rotación · ajuste antes de simular")
-            st.caption("Los estados detectados en el PDF oficial son sugerencias iniciales. Editá cualquier jugador: OUT = ausencia segura; GTD = 50% de probabilidad de ausencia; Activo = sin penalización.")
+            st.caption("Los estados del PDF oficial se cargan como sugerencia inicial. Podés corregir el estado de cada jugador en la columna Status: OUT = ausencia segura; GTD = 50% de probabilidad de ausencia; Activo = sin penalización.")
+            if injury_report.empty:
+                st.warning("No se pudo importar el reporte oficial de lesiones. Las plantillas se completan desde los CSV locales cuando hay historial; marcá OUT/GTD directamente en la tabla de cada equipo. Si falta un jugador, agregalo en la fila manual.")
             for match_idx, (home_name, away_name) in enumerate(matchups):
                 ht = resolve_team(home_name); at = resolve_team(away_name)
                 with st.expander(f"{home_name} vs. {away_name} · estado de plantillas", expanded=False):
