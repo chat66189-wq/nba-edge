@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - 'app_nba.py'
+      - 'nba_advanced.py'
       - 'nba_data_provider.py'
       - 'nba_roster.py'
       - 'nba_injury_parser.py'
@@ -49,7 +50,7 @@ jobs:
 
       - name: Validate Python and ESPN status parser
         run: |
-          python -m compileall -q app_nba.py nba_data_provider.py nba_injury_parser.py nba_roster.py update_data.py tests
+          python -m compileall -q app_nba.py nba_advanced.py nba_data_provider.py nba_injury_parser.py nba_roster.py update_data.py tests
           python -m unittest discover -s tests -v
 
       - name: Run data update script
