@@ -35,7 +35,7 @@ def normalize_player_name(value: object) -> str:
     if "," in raw:
         surname, given = [part.strip() for part in raw.split(",", 1)]
         raw = f"{given} {surname}"
-    raw = re.sub(r"\\b(?:jr|sr|ii|iii|iv)\\.?\\s*$", "", raw, flags=re.I)
+    raw = re.sub(r"(?<!\\w)(?:jr|sr|ii|iii|iv)\\.?(?!\\w)", " ", raw, flags=re.I)
     raw = unicodedata.normalize("NFKD", raw).encode("ascii", "ignore").decode("ascii")
     return re.sub(r"[^a-z0-9]", "", raw.casefold())
 

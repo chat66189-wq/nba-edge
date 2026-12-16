@@ -79,7 +79,17 @@ def parse_injury_report_text(text: str, team_aliases: Iterable[tuple[str, str]])
             continue
         marker, status = _find_status_marker(cleaned)
         if marker is not None and status is not None:
-            player_name = _clean_cell_text(cleaned[:marker.start()]) or pending_player
+            marker_prefix = _clean_cell_text(cleaned[:marker.start()])
+            if (
+                not marker_prefix and last_record_index is not None
+                and _is_reason_continuation(cleaned)
+            ):
+                existing = records[last_record_index].get("Motivo", "")
+                records[last_record_index]["Motivo"] = " ".join(
+                    part for part in (existing, cleaned) if part
+                ).strip()
+                continue
+            player_name = marker_prefix or pending_player
             reason = _clean_cell_text(cleaned[marker.end():])
             pending_player = ""
             if current_team is None or not player_name:
