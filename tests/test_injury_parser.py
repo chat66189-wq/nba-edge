@@ -37,6 +37,43 @@ class InjuryReportParserTests(unittest.TestCase):
         self.assertEqual([(r["PLAYER_NAME"], r["Status"]) for r in rows],
                          [("Doncic, Luka", "OUT"), ("Reaves, Austin", "Activo")])
 
+    def test_suspension_rest_injury_management_and_g_league_are_absences(self):
+        text = """
+        Philadelphia 76ers
+        Player One | Out | Injury/Illness - Hamstring
+        Player Two | Suspended
+        Player Three | Injury Management
+        Player Four | G League - On Assignment
+        Player Five | Rest
+        """
+        rows = parse_injury_report_text(text, ALIASES)
+        by_name = {row["PLAYER_NAME"]: row for row in rows}
+        self.assertEqual(set(by_name), {"Player One", "Player Two", "Player Three", "Player Four", "Player Five"})
+        self.assertTrue(all(row["Status"] == "OUT" for row in rows))
+        self.assertIn("Hamstring", by_name["Player One"]["Motivo"])
+
+    def test_accents_comma_order_and_suffixes_deduplicate_to_one_player(self):
+        text = """
+        Los Angeles Lakers
+        García, José Jr. | Out | Injury/Illness - Knee
+        Jose Garcia | Questionable | Injury/Illness - Knee
+        """
+        rows = parse_injury_report_text(text, ALIASES)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["Status"], "OUT")
+
+    def test_split_cells_keep_reason_after_status(self):
+        text = """
+        Los Angeles Lakers
+        James, LeBron III
+        Out
+        Injury Management
+        """
+        rows = parse_injury_report_text(text, ALIASES)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["Status"], "OUT")
+        self.assertIn("Injury Management", rows[0]["Motivo"])
+
     def test_not_yet_submitted_rows_are_ignored(self):
         text = "Brooklyn Nets NOT YET SUBMITTED"
         self.assertEqual(parse_injury_report_text(text, ALIASES), [])

@@ -60,10 +60,12 @@ from nba_api.stats.static import teams as nba_teams
 from nba_data_provider import fetch_espn_schedule, fetch_espn_season_logs
 from nba_injury_parser import parse_injury_report_text
 from nba_roster import (current_team_player_history, normalize_team_abbreviation,
+                        normalize_player_name as normalize_roster_player_name,
+                        classify_injury_status, absence_impact_profile, append_report_only_absences,
                         filter_injury_rows_for_team, points_from_boxscore_means,
                         build_matchup_status_rows, displayed_total_from_sides,
-                        has_valid_visible_player_stats, half_point_line, format_signed_half_line,
-                        format_matchup_handicap_lines,
+                        has_valid_visible_player_stats, half_point_line, format_recommended_total_line,
+                        format_signed_half_line, format_matchup_handicap_lines,
                         apply_report_statuses_to_roster)
 
 
@@ -154,13 +156,8 @@ def normalize_name(value: Any) -> str:
 
 
 def normalize_player_name(value: Any) -> str:
-    """Normaliza nombres y admite el formato PDF 'Apellido, Nombre'."""
-    raw = str(value).strip()
-    if "," in raw:
-        surname, first = [p.strip() for p in raw.split(",", 1)]
-        raw = f"{first} {surname}"
-    raw = re.sub(r"\b(jr|sr|ii|iii|iv)\.?\b", "", raw, flags=re.I)
-    return normalize_name(raw)
+    """Compatibility wrapper over the shared roster/report name normalizer."""
+    return normalize_roster_player_name(value)
 
 
 def resolve_team(value: str) -> dict:
@@ -520,61 +517,83 @@ def prepare_player_history(raw: pd.DataFrame) -> pd.DataFrame:
 
 def team_player_table(player_rows: pd.DataFrame, team_abbr: str, day: date,
                       report: Optional[pd.DataFrame] = None) -> pd.DataFrame:
-    """Tabla de rotación reciente; incorpora también lesionados de larga duración del PDF.
+    """Build the current-team rotation and preserve every full-name OUT/GTD report row."""
+    empty_cols = [
+        "PLAYER_ID", "PLAYER_NAME", "TEAM_ABBREVIATION", "MIN", "PTS", "REB", "AST",
+        "FG3M", "TOV", "BLK", "USAGE_PROXY", "Status", "HAS_HISTORY", "Motivo",
+    ]
+    team_code = normalize_team_abbreviation(team_abbr)
+    eligible, active_ids, team_history = current_team_player_history(player_rows, team_code, day)
 
-    La asignación del jugador al equipo se determina por su registro más reciente,
-    evitando incluir como parte de la rotación a alguien que fue traspasado.
-    """
-    empty_cols = ["PLAYER_ID", "PLAYER_NAME", "TEAM_ABBREVIATION", "MIN", "PTS", "REB", "AST", "FG3M", "TOV", "BLK", "USAGE_PROXY", "Status"]
-    eligible, active_ids, team_history = current_team_player_history(player_rows, team_abbr, day)
-    report_names = set()
-    report_name_display: Dict[str, str] = {}
-    if report is not None and not report.empty:
-        team_code = normalize_team_abbreviation(team_abbr)
-        report_team_codes = report["TEAM_ABBREVIATION"].map(normalize_team_abbreviation)
-        report_team = report.loc[report_team_codes == team_code]
-        report_name_display = {
-            normalize_player_name(name): str(name).strip()
-            for name in report_team["PLAYER_NAME"].dropna()
+    report_absence_names = set()
+    if report is not None and not report.empty and {"TEAM_ABBREVIATION", "PLAYER_NAME", "Status"}.issubset(report.columns):
+        report_team = report.loc[
+            report["TEAM_ABBREVIATION"].map(normalize_team_abbreviation).eq(team_code)
+        ]
+        report_absence_names = {
+            normalize_player_name(row["PLAYER_NAME"])
+            for _, row in report_team.iterrows()
+            if classify_injury_status(row.get("Status")) in {"OUT", "GTD"}
         }
-        report_names = set(report_name_display)
+
     out = []
-    # Primero se usan los jugadores con actividad reciente y su última franquicia coincide.
     if not team_history.empty:
         cache_as_of = pd.Timestamp(team_history["GAME_DATE"].max())
         age_days = max(0, (pd.Timestamp(day) - cache_as_of).days)
         if age_days > 45:
             st.caption(
-                f"Historial de {team_abbr}: último partido disponible {cache_as_of.date()} "
+                f"Historial de {team_code}: último partido disponible {cache_as_of.date()} "
                 f"({age_days} días antes de la fecha seleccionada). Revisá la fecha de actualización de caché."
             )
-    grouped_players = {str(pid): g for pid, g in team_history.sort_values("GAME_DATE").groupby("PLAYER_ID")} if not team_history.empty else {}
-    # La rotación normal contiene exclusivamente registros de la temporada actual.
-    team_code = normalize_team_abbreviation(team_abbr)
+    grouped_players = (
+        {str(pid): group for pid, group in team_history.sort_values("GAME_DATE").groupby("PLAYER_ID")}
+        if not team_history.empty else {}
+    )
     for player_id in active_ids:
         group = grouped_players.get(str(player_id))
         if group is None or group.empty:
             continue
         recent = group.tail(10)
         minutes = float(recent["MIN_NUM"].mean())
-        if minutes < 3:
+        averages = {
+            stat: float(recent[stat].mean())
+            for stat in [
+                "PTS", "REB", "AST", "FG3M", "TOV", "BLK", "FGM", "FGA",
+                "FTA", "OREB", "DREB", "FTM",
+            ]
+        }
+        player_name = str(recent.iloc[-1]["PLAYER_NAME"])
+        reported_absent = normalize_player_name(player_name) in report_absence_names
+        valid_stats = minutes >= 3.0 and has_valid_visible_player_stats({"MIN": minutes, **averages})
+        if not valid_stats and not reported_absent:
             continue
-        avg = {st: float(recent[st].mean()) for st in ["PTS", "REB", "AST", "FG3M", "TOV", "BLK", "FGM", "FGA", "FTA", "OREB", "DREB", "FTM"]}
-        # Excluir registros incompletos que producirían una fila enteramente en 0
-        # en las cuatro estadísticas visibles, aunque el campo MIN esté poblado.
-        if not has_valid_visible_player_stats({"MIN": minutes, **avg}):
-            continue
-        usage_proxy = (avg["FGA"] + 0.44 * avg["FTA"] + avg["TOV"]) / max(minutes, 1) * 36.0
-        out.append({"PLAYER_ID": str(player_id), "PLAYER_NAME": str(recent.iloc[-1]["PLAYER_NAME"]),
-                    "TEAM_ABBREVIATION": team_code, "MIN": minutes, **avg,
-                    "USAGE_PROXY": float(usage_proxy), "Status": "Activo"})
-    # El PDF solo aporta estados a jugadores ya identificados por logs válidos.
-    # No se crean filas report-only: su extracción tabular puede truncar nombres
-    # y no contiene estadísticas verificables para incorporarlos a la rotación.
-    if not out:
-        return pd.DataFrame(columns=empty_cols)
-    return pd.DataFrame(out).sort_values(["MIN", "USAGE_PROXY"], ascending=False).head(22).reset_index(drop=True)
+        usage_proxy = (
+            (averages["FGA"] + 0.44 * averages["FTA"] + averages["TOV"])
+            / max(minutes, 1.0) * 36.0
+        )
+        out.append({
+            "PLAYER_ID": str(player_id), "PLAYER_NAME": player_name,
+            "TEAM_ABBREVIATION": team_code, "MIN": minutes, **averages,
+            "USAGE_PROXY": float(usage_proxy), "Status": "Activo",
+            "HAS_HISTORY": True, "Motivo": "",
+        })
 
+    table = pd.DataFrame(out, columns=empty_cols)
+    if not table.empty:
+        table = table.sort_values(["MIN", "USAGE_PROXY"], ascending=False)
+        regular = table.head(22)
+        reported = table.loc[table["PLAYER_NAME"].map(normalize_player_name).isin(report_absence_names)]
+        table = pd.concat([regular, reported], ignore_index=True).drop_duplicates("PLAYER_ID", keep="first")
+
+    # Apply statuses to rows already backed by team-specific logs, then append
+    # full-name official OUT/GTD entries without logs as explicitly unverified data.
+    if report is not None and not report.empty:
+        table = apply_report_statuses_to_roster(table, report, team_code)
+        table = append_report_only_absences(table, report, team_code)
+    if table.empty:
+        return pd.DataFrame(columns=empty_cols)
+    table["TEAM_ABBREVIATION"] = table["TEAM_ABBREVIATION"].map(normalize_team_abbreviation)
+    return table.reset_index(drop=True)
 
 def _team_aliases() -> List[Tuple[str, str]]:
     aliases: List[Tuple[str, str]] = []
@@ -822,32 +841,48 @@ def _sample_regulation(
 def _injury_effects(
     team_stats: Dict[str, np.ndarray], injury_table: Optional[pd.DataFrame], n: int,
     rng: np.random.Generator,
-) -> None:
+) -> list[dict]:
+    """Apply OUT/GTD loss after replacement, scaled by the player's actual rotation load."""
     if injury_table is None or injury_table.empty:
-        return
+        return []
+    impact_rows = []
     for _, player in injury_table.iterrows():
-        status = str(player.get("Status", "Activo")).upper()
+        status = classify_injury_status(player.get("Status", "Activo")) or "Activo"
         if status not in ("OUT", "GTD"):
             continue
+        profile = absence_impact_profile(player)
+        absence_probability = 1.0 if status == "OUT" else 0.50
         absent = np.ones(n, dtype=bool) if status == "OUT" else (rng.random(n) < 0.50)
+        impact_weight = float(profile["weight"])
         for stat, retention in RETENTION.items():
-            if stat not in team_stats:
+            if stat not in team_stats or impact_weight <= 0:
                 continue
-            contribution = float(player.get(stat, 0.0) or 0.0)
+            try:
+                contribution = float(player.get(stat, 0.0) or 0.0)
+            except (TypeError, ValueError):
+                contribution = 0.0
             if not np.isfinite(contribution) or contribution <= 0:
                 continue
-            # El volumen reciente ya representa la producción por partido; el peso de
-            # rotación ajusta la confianza del impacto según minutos y uso, sin duplicar
-            # el volumen estadístico. 20+ min y uso alto se acercan al peso completo.
-            minutes = max(0.0, float(player.get("MIN", 0.0) or 0.0))
-            usage = max(0.0, float(player.get("USAGE_PROXY", 0.0) or 0.0))
-            rotation_weight = np.clip((minutes / 30.0) ** 0.35, 0.45, 1.15)
-            usage_weight = np.clip(0.85 + usage / 100.0, 0.85, 1.10)
-            impact_weight = float(rotation_weight * usage_weight)
+            # RETENTION is the share expected to be absorbed by available teammates.
+            # The tier weight keeps marginal/low-minute absences near-neutral.
             loss = contribution * (1.0 - retention) * impact_weight
             team_stats[stat][absent] = np.maximum(0, team_stats[stat][absent] - loss)
-        # Mantiene FGM >= FG3M tras restar la contribución del jugador.
         team_stats["FGM"] = np.maximum(team_stats["FGM"], team_stats["FG3M"])
+        try:
+            player_points = max(0.0, float(player.get("PTS", 0.0) or 0.0))
+        except (TypeError, ValueError):
+            player_points = 0.0
+        impact_rows.append({
+            "Jugador": str(player.get("PLAYER_NAME", "Jugador sin nombre")),
+            "Estado": status,
+            "Impacto": profile["tier"],
+            "Peso": impact_weight,
+            "Minutos": float(player.get("MIN", 0.0) or 0.0),
+            "PTS promedio": player_points,
+            "Ajuste esperado PTS": player_points * (1.0 - RETENTION["PTS"]) * impact_weight * absence_probability,
+            "Motivo": str(player.get("Motivo", "") or ""),
+        })
+    return impact_rows
 
 
 def _simulate_overtime(
@@ -909,8 +944,8 @@ def simulate_joint(
     rng = np.random.default_rng(seed)
     home, away = _sample_regulation(pred_home, pred_away, bundle, n, rng)
     # OUT y GTD alteran la distribución reglamentaria antes de determinar si hay OT.
-    _injury_effects(home, injury_home, n, rng)
-    _injury_effects(away, injury_away, n, rng)
+    home_injury_impacts = _injury_effects(home, injury_home, n, rng)
+    away_injury_impacts = _injury_effects(away, injury_away, n, rng)
     # Lesiones pueden ajustar variables; el marcador siempre se deriva del boxscore.
     home["PTS"] = _points_from_boxscore(home)
     away["PTS"] = _points_from_boxscore(away)
@@ -923,6 +958,8 @@ def simulate_joint(
         "home": home, "away": away, "total": total, "margin": margin,
         "total_points": total["PTS"], "regulation_tie_probability": ot_probability,
         "home_win_probability_raw": float(np.mean(margin > 0)),
+        "home_injury_impacts": home_injury_impacts,
+        "away_injury_impacts": away_injury_impacts,
     }
 
 
@@ -1234,18 +1271,18 @@ def predict_match(
     sims = simulate_joint(pred_home, pred_away, engine.residuals, engine.overtime_pool,
                           n=n_simulations, seed=seed, injury_home=injury_home, injury_away=injury_away)
     raw_win = float(np.mean(sims["margin"] > 0))
-    calibrated_win = raw_win
-    if engine.calibrator is not None:
-        margin_reg = pred_home["PTS"] - pred_away["PTS"]
-        calibrated_win = float(engine.calibrator.predict_proba(np.array([[margin_reg]]))[0, 1])
-        # Mezcla moderada: conserva la simulación ajustada por lesiones y usa calibración externa.
-        calibrated_win = float(np.clip(0.65 * raw_win + 0.35 * calibrated_win, 0.001, 0.999))
     home_means = {s: float(np.mean(sims["home"][s])) for s in sims["home"]}
     away_means = {s: float(np.mean(sims["away"][s])) for s in sims["away"]}
     # El marcador mostrado se reconstruye de los promedios del boxscore visible:
     # 2*2PM + 3*3PM + FTM. Así no puede divergir de la tabla de tiros.
     home_means["PTS"] = points_from_boxscore_means(home_means["FG2M"], home_means["FG3M"], home_means["FTM"])
     away_means["PTS"] = points_from_boxscore_means(away_means["FG2M"], away_means["FG3M"], away_means["FTM"])
+    # Calibrar sobre el margen ya ajustado por las bajas, no sobre la línea base sin lesiones.
+    calibrated_win = raw_win
+    if engine.calibrator is not None:
+        margin_reg = home_means["PTS"] - away_means["PTS"]
+        calibrated_win = float(engine.calibrator.predict_proba(np.array([[margin_reg]]))[0, 1])
+        calibrated_win = float(np.clip(0.65 * raw_win + 0.35 * calibrated_win, 0.001, 0.999))
     total_means = {s: float(np.mean(sims["total"][s])) for s in sims["total"]}
     total_means["PTS"] = home_means["PTS"] + away_means["PTS"]
     return {
@@ -1258,6 +1295,8 @@ def predict_match(
         "fair_handicap_away": -float(np.mean(sims["margin"])),
         "ot_probability": float(sims["regulation_tie_probability"]),
         "simulations": sims,
+        "home_injury_impacts": sims.get("home_injury_impacts", []),
+        "away_injury_impacts": sims.get("away_injury_impacts", []),
         "backtest": engine.backtest,
         "backtest_games": engine.backtest_games,
     }
@@ -1543,9 +1582,16 @@ def _prepare_injury_editor(
         })
         manual = manual.loc[manual["PLAYER_NAME"].str.strip() != ""].reset_index(drop=True)
         manual["TEAM_ABBREVIATION"] = normalize_team_abbreviation(team_abbr)
+        manual["HAS_HISTORY"] = True
+        manual["Motivo"] = ""
+        manual["USAGE_PROXY"] = 0.0
         return manual
 
-    visible = table[["PLAYER_NAME", "MIN", "PTS", "REB", "AST", "FG3M", "TOV", "BLK", "USAGE_PROXY", "Status"]].copy()
+    visible = table[["PLAYER_NAME", "MIN", "PTS", "REB", "AST", "FG3M", "TOV", "BLK",
+                     "USAGE_PROXY", "HAS_HISTORY", "Motivo", "Status"]].copy()
+    visible["Datos"] = np.where(visible.pop("HAS_HISTORY").fillna(False).astype(bool),
+                               "Historial", "Sin historial")
+    visible["Motivo"] = visible["Motivo"].fillna("")
     visible = visible.round(1)
     visible = visible.rename(columns={"PLAYER_NAME": "Jugador", "MIN": "Min", "PTS": "PTS", "REB": "REB",
                                       "AST": "AST", "FG3M": "3PM", "TOV": "TOV", "BLK": "BLK",
@@ -1556,13 +1602,20 @@ def _prepare_injury_editor(
             "Jugador": st.column_config.TextColumn(disabled=True),
             "Min": st.column_config.NumberColumn(format="%.1f", disabled=True),
             "Uso proxy": st.column_config.NumberColumn(format="%.1f", disabled=True),
+            "Datos": st.column_config.TextColumn(disabled=True),
+            "Motivo": st.column_config.TextColumn(disabled=True),
             "Status": st.column_config.SelectboxColumn(options=["Activo", "OUT", "GTD"], required=True),
         },
     )
     merged = table.copy()
     merged["TEAM_ABBREVIATION"] = normalize_team_abbreviation(team_abbr)
-    status_by_name = dict(zip(edited["Jugador"], edited["Status"]))
-    merged["Status"] = merged["PLAYER_NAME"].map(status_by_name).fillna("Activo")
+    status_by_name = {
+        normalize_player_name(name): status
+        for name, status in zip(edited["Jugador"], edited["Status"])
+    }
+    merged["Status"] = merged["PLAYER_NAME"].map(
+        lambda name: status_by_name.get(normalize_player_name(name), "Activo")
+    )
     return merged
 
 
@@ -1855,7 +1908,7 @@ if data_ready:
                                        "Probabilidad (%)": probability * 100.0,
                                        "P(OT) (%)": p["ot_probability"] * 100.0,
                                        "Total proyectado": p["total_prediction"]["PTS"],
-                                       "Línea total sugerida (.5)": half_point_line(p["total_prediction"]["PTS"]),
+                                       "Línea total sugerida (.5)": format_recommended_total_line(p["total_prediction"]["PTS"]),
                                        "Estado": "Candidato · falta cuota/línea"})
             candidates = pd.DataFrame(candidate_rows).sort_values("Probabilidad (%)", ascending=False)
             high = candidates.loc[candidates["Probabilidad (%)"] > 58.0]
@@ -1876,6 +1929,25 @@ if data_ready:
             st.dataframe(table, hide_index=True, use_container_width=True,
                          column_config={c: st.column_config.NumberColumn(format="%.1f%%") for c in pct_cols})
             for p in predictions:
+                high_impact_rows = []
+                for side_label, team_label, key in (
+                    ("Local", p["home_name"], "home_injury_impacts"),
+                    ("Visitante", p["away_name"], "away_injury_impacts"),
+                ):
+                    for item in p.get(key, []):
+                        if item.get("Impacto") in {"Estrella/titular clave", "Rotación media"}:
+                            high_impact_rows.append({
+                                "Equipo": f"{team_label} ({side_label})",
+                                "Jugador": item.get("Jugador", ""),
+                                "Estado": item.get("Estado", ""),
+                                "Impacto": item.get("Impacto", ""),
+                                "Minutos": item.get("Minutos", 0.0),
+                                "Ajuste esperado PTS": item.get("Ajuste esperado PTS", 0.0),
+                                "Motivo": item.get("Motivo", ""),
+                            })
+                if high_impact_rows:
+                    st.warning(f"Bajas de impacto que ajustan esta proyección · {p['home_name']} vs {p['away_name']}")
+                    st.dataframe(pd.DataFrame(high_impact_rows).round(1), hide_index=True, use_container_width=True)
                 with st.expander(f"Detalle estadístico · {p['home_name']} vs {p['away_name']}"):
                     stats = []
                     for stat in ["REB", "OREB", "DREB", "AST", "FG3M", "TOV", "BLK", "FG2M", "FTM", "PF"]:

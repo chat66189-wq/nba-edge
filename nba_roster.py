@@ -28,6 +28,132 @@ TEAM_NAME_ALIASES = {
 }
 
 
+
+def normalize_player_name(value: object) -> str:
+    """Canonical player key: accents, punctuation, suffixes and 'Surname, Given'."""
+    raw = str(value or "").strip()
+    if "," in raw:
+        surname, given = [part.strip() for part in raw.split(",", 1)]
+        raw = f"{given} {surname}"
+    raw = re.sub(r"\\b(?:jr|sr|ii|iii|iv)\\.?\\s*$", "", raw, flags=re.I)
+    raw = unicodedata.normalize("NFKD", raw).encode("ascii", "ignore").decode("ascii")
+    return re.sub(r"[^a-z0-9]", "", raw.casefold())
+
+
+def classify_injury_status(value: object) -> str | None:
+    """Map report wording/reasons to the app's conservative OUT/GTD/Activo states."""
+    text = str(value or "").strip().casefold()
+    if not text:
+        return None
+    if re.search(
+        r"\\b(not\\s+available|unavailable|out|suspended|suspension|inactive|ineligible|"
+        r"not\\s+with\\s+team|away\\s+from\\s+team|personal\\s+reasons|"
+        r"injury\\s+management|rest|g[\\s-]*league|on\\s+assignment)\\b",
+        text,
+    ):
+        return "OUT"
+    if re.search(r"\\b(questionable|doubtful|probable|day[- ]to[- ]day|game[- ]time\\s+decision)\\b", text):
+        return "GTD"
+    if re.search(r"\\b(available|active)\\b", text):
+        return "Activo"
+    return None
+
+
+def absence_impact_profile(player: object) -> dict:
+    """Estimate absence tier from workload and boxscore load; transparent heuristic, not RAPM."""
+    row = player if isinstance(player, dict) or hasattr(player, "get") else {}
+    def number(key: str) -> float:
+        try:
+            value = float(row.get(key, 0) or 0)
+            return value if pd.notna(value) and value >= 0 else 0.0
+        except (TypeError, ValueError):
+            return 0.0
+
+    has_history = row.get("HAS_HISTORY", True)
+    if isinstance(has_history, str):
+        has_history = has_history.strip().casefold() not in {"false", "0", "no", "sin historial"}
+    if pd.isna(has_history):
+        has_history = True
+    minutes = number("MIN")
+    points = number("PTS")
+    rebounds = number("REB")
+    assists = number("AST")
+    usage = number("USAGE_PROXY")
+    score = (
+        0.28 * min(minutes / 32.0, 1.0)
+        + 0.28 * min(points / 24.0, 1.0)
+        + 0.16 * min(assists / 8.0, 1.0)
+        + 0.10 * min(rebounds / 12.0, 1.0)
+        + 0.18 * min(usage / 28.0, 1.0)
+    )
+    if not has_history:
+        tier, weight = "Sin historial verificable", 0.0
+    elif minutes < 10.0:
+        tier, weight = "Marginal (<10 min)", 0.05
+    elif minutes >= 26.0 and (
+        points >= 18.0 or assists >= 6.0 or usage >= 23.0 or score >= 0.72
+    ):
+        tier, weight = "Estrella/titular clave", 1.0
+    elif minutes >= 12.0 and score >= 0.25:
+        tier, weight = "Rotación media", 0.55
+    else:
+        tier, weight = "Marginal (<12 min)", 0.08
+    return {"tier": tier, "weight": float(weight), "score": float(score)}
+
+
+def append_report_only_absences(
+    roster: pd.DataFrame, report: pd.DataFrame, team_abbr: str
+) -> pd.DataFrame:
+    """Retain fully named official OUT/GTD rows even when no recent player log exists."""
+    table = roster.copy() if roster is not None else pd.DataFrame()
+    required = {"TEAM_ABBREVIATION", "PLAYER_NAME", "Status"}
+    if report is None or report.empty or not required.issubset(report.columns):
+        return table
+    team = normalize_team_abbreviation(team_abbr)
+    report_team = report.loc[
+        report["TEAM_ABBREVIATION"].map(normalize_team_abbreviation).eq(team)
+    ]
+    known = {
+        normalize_player_name(name)
+        for name in table.get("PLAYER_NAME", pd.Series(dtype=str)).dropna().tolist()
+    }
+    additions = []
+    numeric_columns = [
+        "MIN", "PTS", "REB", "AST", "FG3M", "TOV", "BLK", "USAGE_PROXY",
+        "FGM", "FGA", "FTA", "OREB", "DREB", "FTM",
+    ]
+    for _, item in report_team.iterrows():
+        status = classify_injury_status(item.get("Status"))
+        if status not in {"OUT", "GTD"}:
+            continue
+        name = str(item.get("PLAYER_NAME", "") or "").strip()
+        normalized = normalize_player_name(name)
+        # Reject partial cells such as a lone first/last name; never create a
+        # synthetic roster identity from an ambiguous fragment.
+        name_parts = [part for part in re.split(r"[\\s,]+", name) if part]
+        if not normalized or len(name_parts) < 2 or len(normalized) < 6 or normalized in known:
+            continue
+        row = {
+            "PLAYER_ID": f"report-only-{team}-{normalized}",
+            "PLAYER_NAME": name,
+            "TEAM_ABBREVIATION": team,
+            "Status": status,
+            "Motivo": str(item.get("Motivo", item.get("Reason", "")) or ""),
+            "HAS_HISTORY": False,
+        }
+        row.update({column: 0.0 for column in numeric_columns})
+        additions.append(row)
+        known.add(normalized)
+    if not additions:
+        return table
+    return pd.concat([table, pd.DataFrame(additions)], ignore_index=True, sort=False)
+
+
+def format_recommended_total_line(projected_total: float) -> str:
+    """Render a recommended totals line as a sports-betting half point, without changing projection."""
+    return f"{half_point_line(projected_total):.1f}"
+
+
 def normalize_team_abbreviation(value: object) -> str:
     raw = str(value or "").strip().upper()
     if raw in TEAM_CODE_ALIASES:
@@ -49,7 +175,7 @@ def filter_injury_rows_for_team(rows: pd.DataFrame, team_abbr: str) -> pd.DataFr
 
 
 def apply_report_statuses_to_roster(roster: pd.DataFrame, report: pd.DataFrame, team_abbr: str) -> pd.DataFrame:
-    """Apply report statuses only to existing, fully identified roster rows."""
+    """Apply full-name official statuses to existing rows, with strict team scoping."""
     table = roster.copy()
     if table.empty or report is None or report.empty:
         return table
@@ -57,17 +183,22 @@ def apply_report_statuses_to_roster(roster: pd.DataFrame, report: pd.DataFrame, 
     if not required.issubset(report.columns) or "PLAYER_NAME" not in table.columns:
         return table
     team = normalize_team_abbreviation(team_abbr)
-    report_team = report.loc[report["TEAM_ABBREVIATION"].map(normalize_team_abbreviation).eq(team)]
-    def key(value: object) -> str:
-        raw = str(value or "").strip()
-        if "," in raw:
-            surname, first = [part.strip() for part in raw.split(",", 1)]
-            raw = first + " " + surname
-        raw = re.sub(r"\b(jr|sr|ii|iii|iv)\.?\b", "", raw, flags=re.I)
-        raw = unicodedata.normalize("NFKD", raw).encode("ascii", "ignore").decode().lower()
-        return re.sub(r"[^a-z0-9]", "", raw)
-    status_map = {key(row["PLAYER_NAME"]): str(row["Status"]) for _, row in report_team.iterrows() if key(row["PLAYER_NAME"])}
-    table["Status"] = table["PLAYER_NAME"].map(lambda name: status_map.get(key(name), "Activo"))
+    report_team = report.loc[
+        report["TEAM_ABBREVIATION"].map(normalize_team_abbreviation).eq(team)
+    ]
+    status_map = {}
+    reason_map = {}
+    for _, row in report_team.iterrows():
+        key = normalize_player_name(row["PLAYER_NAME"])
+        if not key:
+            continue
+        status_map[key] = classify_injury_status(row.get("Status")) or str(row.get("Status", "Activo"))
+        reason_map[key] = str(row.get("Motivo", row.get("Reason", "")) or "")
+    keys = table["PLAYER_NAME"].map(normalize_player_name)
+    table["Status"] = keys.map(status_map).fillna(table.get("Status", "Activo"))
+    if "Motivo" not in table.columns:
+        table["Motivo"] = ""
+    table["Motivo"] = keys.map(reason_map).fillna(table["Motivo"])
     return table
 
 def build_matchup_status_rows(
@@ -76,7 +207,7 @@ def build_matchup_status_rows(
     selected_matchup_index: int,
 ) -> pd.DataFrame:
     """Build OUT/GTD summary for one selected matchup only."""
-    columns = ["Partido", "Equipo", "Jugador", "Estado", "Minutos recientes", "PTS", "REB", "AST", "3PM"]
+    columns = ["Partido", "Equipo", "Jugador", "Estado", "Motivo", "Datos", "Minutos recientes", "PTS", "REB", "AST", "3PM"]
     if selected_matchup_index < 0 or selected_matchup_index >= len(matchups):
         return pd.DataFrame(columns=columns)
     home_name, away_name = matchups[selected_matchup_index]
@@ -94,6 +225,8 @@ def build_matchup_status_rows(
             rows.append({
                 "Partido": f"{home_name} vs {away_name}", "Equipo": team_code,
                 "Jugador": row.get("PLAYER_NAME", ""), "Estado": status,
+                "Motivo": row.get("Motivo", "") or "No informado",
+                "Datos": "Historial disponible" if bool(row.get("HAS_HISTORY", True)) else "Sin historial verificable",
                 "Minutos recientes": row.get("MIN", 0), "PTS": row.get("PTS", 0),
                 "REB": row.get("REB", 0), "AST": row.get("AST", 0),
                 "3PM": row.get("FG3M", 0),

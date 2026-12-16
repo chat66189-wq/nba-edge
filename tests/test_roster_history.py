@@ -7,7 +7,8 @@ from nba_roster import (current_team_player_history, filter_injury_rows_for_team
                         points_from_boxscore_means, build_matchup_status_rows,
                         displayed_total_from_sides, apply_report_statuses_to_roster,
                         has_valid_visible_player_stats, half_point_line, format_signed_half_line,
-                        format_matchup_handicap_lines)
+                        format_matchup_handicap_lines, normalize_player_name, absence_impact_profile,
+                        append_report_only_absences, format_recommended_total_line)
 
 
 class RosterHistoryTests(unittest.TestCase):
@@ -240,6 +241,46 @@ class RosterHistoryTests(unittest.TestCase):
     def test_handicap_lines_reject_non_finite_margin(self):
         with self.assertRaises(ValueError):
             format_matchup_handicap_lines(float("inf"))
+
+    def test_player_name_normalizer_handles_accents_order_and_suffixes(self):
+        self.assertEqual(normalize_player_name("García, José Jr."), "josegarcia")
+        self.assertEqual(normalize_player_name("Jose Garcia"), "josegarcia")
+        self.assertEqual(normalize_player_name("James, LeBron III"), "lebronjames")
+
+    def test_report_only_absences_are_retained_without_cross_team_or_partial_matches(self):
+        roster = pd.DataFrame([
+            {"PLAYER_NAME": "LeBron James", "TEAM_ABBREVIATION": "LAL", "Status": "Activo",
+             "MIN": 35, "PTS": 25, "REB": 7, "AST": 8, "USAGE_PROXY": 27, "HAS_HISTORY": True},
+        ])
+        report = pd.DataFrame([
+            {"PLAYER_NAME": "García, José Jr.", "TEAM_ABBREVIATION": "LAL", "Status": "OUT",
+             "Motivo": "Suspension"},
+            {"PLAYER_NAME": "Luka", "TEAM_ABBREVIATION": "LAL", "Status": "OUT"},
+            {"PLAYER_NAME": "Foreign Player", "TEAM_ABBREVIATION": "PHI", "Status": "OUT"},
+        ])
+        result = append_report_only_absences(roster, report, "LAL")
+        self.assertEqual(set(result["PLAYER_NAME"]), {"LeBron James", "García, José Jr."})
+        missing_history = result.loc[result["PLAYER_NAME"] == "García, José Jr."].iloc[0]
+        self.assertFalse(bool(missing_history["HAS_HISTORY"]))
+        self.assertEqual(missing_history["Status"], "OUT")
+        self.assertEqual(absence_impact_profile(missing_history)["weight"], 0.0)
+
+    def test_star_and_marginal_absence_have_proportionate_impact_weights(self):
+        star = absence_impact_profile({
+            "MIN": 34, "PTS": 27, "REB": 8, "AST": 7, "USAGE_PROXY": 28, "HAS_HISTORY": True
+        })
+        reserve = absence_impact_profile({
+            "MIN": 8, "PTS": 2, "REB": 1, "AST": 0.5, "USAGE_PROXY": 8, "HAS_HISTORY": True
+        })
+        self.assertEqual(star["tier"], "Estrella/titular clave")
+        self.assertEqual(star["weight"], 1.0)
+        self.assertIn("Marginal", reserve["tier"])
+        self.assertLess(reserve["weight"], 0.1)
+
+    def test_recommended_total_pick_is_always_a_one_decimal_half_line(self):
+        self.assertEqual(format_recommended_total_line(214.2), "214.5")
+        self.assertEqual(format_recommended_total_line(223.5), "223.5")
+        self.assertEqual(format_recommended_total_line(224.8), "224.5")
 
 if __name__ == "__main__":
     unittest.main()
