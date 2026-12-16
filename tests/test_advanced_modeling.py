@@ -11,6 +11,7 @@ from nba_advanced import (
     calibrate_settlement_probabilities,
     sample_joint_residuals,
     simulation_summary,
+    best_over_under_pick,
 )
 
 
@@ -108,6 +109,32 @@ class AdvancedModelingTests(unittest.TestCase):
             independent, pace, beta, 20, np.random.default_rng(seed)
         )
         np.testing.assert_allclose(actual, expected)
+
+    def test_best_points_pick_selects_more_likely_over_side(self):
+        values = np.array([101.0] * 70 + [98.0] * 30)
+        pick = best_over_under_pick(values, float(values.mean()), {}, "total_pts")
+        self.assertEqual(pick["side"], "over")
+        self.assertEqual(pick["label"], "MÁS")
+        self.assertEqual(pick["line"], 100.5)
+        self.assertAlmostEqual(pick["p_win"], 0.70, places=8)
+
+    def test_best_points_pick_selects_more_likely_under_side(self):
+        values = np.array([99.0] * 70 + [102.0] * 30)
+        pick = best_over_under_pick(values, float(values.mean()), {}, "team_pts")
+        self.assertEqual(pick["side"], "under")
+        self.assertEqual(pick["label"], "MENOS")
+        self.assertEqual(pick["line"], 99.5)
+        self.assertAlmostEqual(pick["p_win"], 0.70, places=8)
+
+    def test_ensemble_keeps_validation_mae_for_ui_diagnostics(self):
+        model = WeightedEnsemble(
+            estimators=[_ConstantModel(1), _ConstantModel(2)],
+            weights=np.array([0.6, 0.4]),
+            names=["best", "alternate"],
+            validation_mae={"best": 0.5, "alternate": 1.5},
+        )
+        self.assertEqual(model.validation_mae["best"], 0.5)
+        self.assertEqual(model.validation_mae["alternate"], 1.5)
 
     def test_simulation_summary_reports_ordered_prediction_intervals(self):
         margin = np.linspace(-20, 20, 101)
