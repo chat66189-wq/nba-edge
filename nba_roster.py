@@ -35,7 +35,7 @@ def normalize_player_name(value: object) -> str:
     if "," in raw:
         surname, given = [part.strip() for part in raw.split(",", 1)]
         raw = f"{given} {surname}"
-    raw = re.sub(r"(?<!\\w)(?:jr|sr|ii|iii|iv)\\.?(?!\\w)", " ", raw, flags=re.I)
+    raw = re.sub(r"(?<!\w)(?:jr|sr|ii|iii|iv)\.?(?!\w)", " ", raw, flags=re.I)
     raw = unicodedata.normalize("NFKD", raw).encode("ascii", "ignore").decode("ascii")
     return re.sub(r"[^a-z0-9]", "", raw.casefold())
 
@@ -46,15 +46,15 @@ def classify_injury_status(value: object) -> str | None:
     if not text:
         return None
     if re.search(
-        r"\\b(not\\s+available|unavailable|out|suspended|suspension|inactive|ineligible|"
-        r"not\\s+with\\s+team|away\\s+from\\s+team|personal\\s+reasons|"
-        r"injury\\s+management|rest|g[\\s-]*league|on\\s+assignment)\\b",
+        r"\b(not\s+available|unavailable|out|suspended|suspension|inactive|ineligible|"
+        r"not\s+with\s+team|away\s+from\s+team|personal\s+reasons|"
+        r"injury\s+management|rest|g[\s-]*league|on\s+assignment)\b",
         text,
     ):
         return "OUT"
-    if re.search(r"\\b(questionable|doubtful|probable|day[- ]to[- ]day|game[- ]time\\s+decision)\\b", text):
+    if re.search(r"\b(questionable|doubtful|probable|day[- ]to[- ]day|game[- ]time\s+decision)\b", text):
         return "GTD"
-    if re.search(r"\\b(available|active)\\b", text):
+    if re.search(r"\b(available|active)\b", text):
         return "Activo"
     return None
 
@@ -130,7 +130,7 @@ def append_report_only_absences(
         normalized = normalize_player_name(name)
         # Reject partial cells such as a lone first/last name; never create a
         # synthetic roster identity from an ambiguous fragment.
-        name_parts = [part for part in re.split(r"[\\s,]+", name) if part]
+        name_parts = [part for part in re.split(r"[\s,]+", name) if part]
         if not normalized or len(name_parts) < 2 or len(normalized) < 6 or normalized in known:
             continue
         row = {

@@ -5,16 +5,16 @@ import re
 from typing import Iterable
 
 
-PRIMARY_STATUS_RE = re.compile(r"\\b(not\\s+available|out|questionable|doubtful|probable|available|active)\\b", re.I)
+PRIMARY_STATUS_RE = re.compile(r"\b(not\s+available|out|questionable|doubtful|probable|available|active)\b", re.I)
 ABSENCE_REASON_RE = re.compile(
-    r"\\b(suspended|suspension|inactive|ineligible|not\\s+with\\s+team|away\\s+from\\s+team|"
-    r"personal\\s+reasons|injury\\s+management|rest|g[\\s-]*league|on\\s+assignment)\\b",
+    r"\b(suspended|suspension|inactive|ineligible|not\s+with\s+team|away\s+from\s+team|"
+    r"personal\s+reasons|injury\s+management|rest|g[\s-]*league|on\s+assignment)\b",
     re.I,
 )
-DATE_RE = re.compile(r"\\b\\d{1,2}/\\d{1,2}/\\d{4}\\b")
-TIME_RE = re.compile(r"\\b\\d{1,2}:\\d{2}\\b\\s*(?:\\(ET\\)|ET)?", re.I)
-MATCHUP_RE = re.compile(r"\\b[A-Z]{2,3}\\s*@\\s*[A-Z]{2,3}\\b", re.I)
-NOT_SUBMITTED_RE = re.compile(r"NOT\\s+YET\\s+SUBMITTED", re.I)
+DATE_RE = re.compile(r"\b\d{1,2}/\d{1,2}/\d{4}\b")
+TIME_RE = re.compile(r"\b\d{1,2}:\d{2}\b\s*(?:\(ET\)|ET)?", re.I)
+MATCHUP_RE = re.compile(r"\b[A-Z]{2,3}\s*@\s*[A-Z]{2,3}\b", re.I)
+NOT_SUBMITTED_RE = re.compile(r"NOT\s+YET\s+SUBMITTED", re.I)
 
 from nba_roster import classify_injury_status, normalize_player_name
 
@@ -22,6 +22,10 @@ from nba_roster import classify_injury_status, normalize_player_name
 def _find_status_marker(value: str):
     primary = PRIMARY_STATUS_RE.search(value)
     if primary:
+        trailing_reason = value[primary.end():]
+        absence_reason = ABSENCE_REASON_RE.search(trailing_reason)
+        if absence_reason:
+            return primary, "OUT"
         return primary, classify_injury_status(primary.group(1))
     reason = ABSENCE_REASON_RE.search(value)
     if reason:
@@ -31,8 +35,8 @@ def _find_status_marker(value: str):
 
 def _is_reason_continuation(value: str) -> bool:
     return bool(re.search(
-        r"\\b(injury|illness|management|rest|suspension|assignment|g[\\s-]*league|"
-        r"hamstring|knee|ankle|foot|back|shoulder|hip|wrist|elbow|calf|groin|personal)\\b",
+        r"\b(injury|illness|management|rest|suspension|assignment|g[\s-]*league|"
+        r"hamstring|knee|ankle|foot|back|shoulder|hip|wrist|elbow|calf|groin|personal)\b",
         value, re.I,
     ))
 
@@ -58,7 +62,7 @@ def parse_injury_report_text(text: str, team_aliases: Iterable[tuple[str, str]])
     last_record_index: int | None = None
 
     for raw_line in (text or "").splitlines():
-        line = re.sub(r"\\s+", " ", raw_line).strip()
+        line = re.sub(r"\s+", " ", raw_line).strip()
         if not line or NOT_SUBMITTED_RE.search(line):
             pending_player = ""
             last_record_index = None
@@ -96,10 +100,10 @@ def parse_injury_report_text(text: str, team_aliases: Iterable[tuple[str, str]])
                 last_record_index = None
                 continue
             player_name = player_name.strip(" -|·:")
-            name_parts = [part for part in re.split(r"[\\s,]+", player_name) if part]
+            name_parts = [part for part in re.split(r"[\s,]+", player_name) if part]
             if (
                 len(player_name) > 70 or len(name_parts) < 2
-                or re.search(r"\\d{1,2}:\\d{2}|@", player_name)
+                or re.search(r"\d{1,2}:\d{2}|@", player_name)
             ):
                 last_record_index = None
                 continue
@@ -124,12 +128,12 @@ def parse_injury_report_text(text: str, team_aliases: Iterable[tuple[str, str]])
             current_team
             and candidate
             and len(candidate) <= 70
-            and len([part for part in re.split(r"[\\s,]+", candidate) if part]) >= 2
+            and len([part for part in re.split(r"[\s,]+", candidate) if part]) >= 2
             and not DATE_RE.search(candidate)
             and not TIME_RE.search(candidate)
             and not MATCHUP_RE.search(candidate)
             and not re.search(
-                r"\\b(team|player name|current status|reason|game date|game time|player)\\b",
+                r"\b(team|player name|current status|reason|game date|game time|player)\b",
                 candidate, re.I,
             )
         ):
