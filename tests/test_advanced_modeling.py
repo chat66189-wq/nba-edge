@@ -111,8 +111,9 @@ class AdvancedModelingTests(unittest.TestCase):
 
     def test_simulation_summary_reports_ordered_prediction_intervals(self):
         margin = np.linspace(-20, 20, 101)
-        home = np.maximum(0, 112 + margin / 2)
-        away = np.maximum(0, 112 - margin / 2)
+        total = 224 + np.sin(np.linspace(0, 8 * np.pi, len(margin))) * 10
+        home = np.maximum(0, (total + margin) / 2)
+        away = np.maximum(0, (total - margin) / 2)
         summary = simulation_summary({
             "margin": margin,
             "total_points": home + away,
