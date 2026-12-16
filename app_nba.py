@@ -1568,6 +1568,15 @@ section[data-testid="stExpander"] { border: 1px solid #263c50; border-radius: 12
 .hero-chips { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 22px; }
 .hero-chip { border: 1px solid #29485f; background: rgba(13,29,44,.78); color: #a9c7d9; padding: 7px 11px; border-radius: 999px; font-family: 'DM Mono', monospace; font-size: 10px; letter-spacing: .08em; }
 .section-kicker { color: #73cbe8; font-family: 'DM Mono', monospace; font-size: 10px; letter-spacing: .15em; margin-bottom: 5px; }
+.sim-interval-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 230px), 1fr)); gap: 12px; margin: 12px 0 8px; width: 100%; }
+.sim-interval-card { min-width: 0; border: 1px solid #31516a; border-radius: 16px; background: linear-gradient(145deg, rgba(22,43,63,.94), rgba(10,20,32,.96)); padding: 14px 15px; box-shadow: 0 8px 24px rgba(0,0,0,.13); }
+.sim-interval-title { color: #9ab3c6; font-size: 12px; margin-bottom: 11px; }
+.sim-interval-values { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr); gap: 12px; }
+.sim-interval-value { min-width: 0; }
+.sim-interval-tag { display: block; color: #6fa8c5; font-family: 'DM Mono', monospace; font-size: 10px; margin-bottom: 4px; }
+.sim-interval-number { display: block; color: #e8f7ff; font-family: 'DM Mono', monospace; font-size: clamp(1.15rem, 4.4vw, 1.7rem); line-height: 1.15; white-space: normal; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.sim-interval-single { color: #e8f7ff; font-family: 'DM Mono', monospace; font-size: clamp(1.4rem, 5vw, 1.9rem); white-space: normal; overflow-wrap: anywhere; line-height: 1.15; }
+@media (max-width: 480px) { .sim-interval-grid { grid-template-columns: minmax(0,1fr); } .sim-interval-card { padding: 13px 14px; } }
 .hero-kicker { color: #71c8eb; font-family: 'DM Mono', monospace; font-size: 11px; letter-spacing: .18em; }
 .hero-title { font-size: 28px; font-weight: 800; letter-spacing: -.04em; margin: 4px 0; }
 .hero-sub { color: #a6bfd2; font-size: 13px; }
@@ -2081,17 +2090,60 @@ if data_ready:
                     st.caption(f"{p['away_name']}: {away_line} · Negativo = favorito; positivo = underdog.")
                     m4.metric("Probabilidad OT", f"{p['ot_probability']:.1%}")
                     summary = p.get("simulation_summary", {})
-                    s1, s2, s3 = st.columns(3)
-                    s1.metric("Margen P10–P90", f"{summary.get('margin_p10', 0):+.1f} / {summary.get('margin_p90', 0):+.1f}")
-                    s2.metric("Total P10–P90", f"{summary.get('total_p10', 0):.1f} / {summary.get('total_p90', 0):.1f}")
-                    s3.metric("Error Monte Carlo", f"±{summary.get('home_win_mcse', 0) * 1.96:.1%}")
-                    pts_weights = p.get("model_weights", {}).get("PTS", {})
-                    weight_text = " · ".join(f"{name} {weight:.0%}" for name, weight in pts_weights.items())
-                    st.caption(
-                        f"Rangos centrales de simulación (percentiles 10–90) · "
-                        f"{int(summary.get('n', 0)):,} escenarios conjuntos · "
-                        f"Modelos de puntos: {weight_text or 'pesos no disponibles'}"
+                    interval_cards = [
+                        ("Margen del partido", summary.get("margin_p10", 0), summary.get("margin_p90", 0), True),
+                        ("Total de puntos", summary.get("total_p10", 0), summary.get("total_p90", 0), False),
+                        (f"Puntos · {p['home_name']}", summary.get("home_pts_p10", 0), summary.get("home_pts_p90", 0), False),
+                        (f"Puntos · {p['away_name']}", summary.get("away_pts_p10", 0), summary.get("away_pts_p90", 0), False),
+                    ]
+                    cards_html = []
+                    for title_text, low_value, high_value, signed in interval_cards:
+                        low_text = f"{float(low_value):+.1f}" if signed else f"{float(low_value):.1f}"
+                        high_text = f"{float(high_value):+.1f}" if signed else f"{float(high_value):.1f}"
+                        cards_html.append(
+                            f"<div class='sim-interval-card'><div class='sim-interval-title'>{title_text}</div>"
+                            f"<div class='sim-interval-values'>"
+                            f"<div class='sim-interval-value'><span class='sim-interval-tag'>P10</span><span class='sim-interval-number'>{low_text}</span></div>"
+                            f"<div class='sim-interval-value'><span class='sim-interval-tag'>P90</span><span class='sim-interval-number'>{high_text}</span></div>"
+                            f"</div></div>"
+                        )
+                    mc_ci_pp = float(summary.get("home_win_mcse", 0)) * 1.96 * 100.0
+                    cards_html.append(
+                        f"<div class='sim-interval-card'><div class='sim-interval-title'>Error de muestreo Monte Carlo · IC 95%</div>"
+                        f"<div class='sim-interval-single'>±{mc_ci_pp:.2f} pp</div></div>"
                     )
+                    st.markdown(
+                        "<div class='sim-interval-grid'>" + "".join(cards_html) + "</div>",
+                        unsafe_allow_html=True,
+                    )
+                    st.caption(
+                        f"Percentiles 10–90 de {int(summary.get('n', 0)):,} escenarios conjuntos. "
+                        "El IC Monte Carlo mide solo el error numérico de la simulación; no es la probabilidad de acierto ni el error real del pronóstico."
+                    )
+                    with st.expander("Ver pesos aprendidos y errores de validación de los modelos"):
+                        weight_rows = []
+                        all_weights = p.get("model_weights", {})
+                        all_mae = p.get("model_validation_mae", {})
+                        for target_stat, model_map in all_weights.items():
+                            for model_name, weight in model_map.items():
+                                mae = all_mae.get(target_stat, {}).get(model_name, np.nan)
+                                weight_rows.append({
+                                    "Variable": STAT_LABELS.get(target_stat, target_stat),
+                                    "Modelo": model_name,
+                                    "Peso aprendido (%)": float(weight) * 100.0,
+                                    "MAE en calibración": float(mae) if np.isfinite(mae) else np.nan,
+                                })
+                        if weight_rows:
+                            weights_df = pd.DataFrame(weight_rows)
+                            st.dataframe(
+                                weights_df, hide_index=True, use_container_width=True,
+                                column_config={
+                                    "Peso aprendido (%)": st.column_config.NumberColumn(format="%.1f%%"),
+                                    "MAE en calibración": st.column_config.NumberColumn(format="%.2f"),
+                                },
+                            )
+                        else:
+                            st.info("No se almacenaron diagnósticos de ponderación para este modelo.")
 
     # -------------------------------------------------------------------------
     # TAB 2 — CALCULADORA DE VALOR Y COMBINADAS
