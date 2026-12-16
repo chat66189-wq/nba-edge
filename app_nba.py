@@ -62,7 +62,7 @@ from nba_injury_parser import parse_injury_report_text
 from nba_advanced import (
     WeightedEnsemble, learn_ensemble_weights, fit_market_calibrators,
     calibrate_probability, calibrate_settlement_probabilities,
-    sample_joint_residuals, simulation_summary,
+    sample_joint_residuals, simulation_summary, best_over_under_pick,
 )
 from nba_roster import (current_team_player_history, normalize_team_abbreviation,
                         normalize_player_name as normalize_roster_player_name,
@@ -750,11 +750,13 @@ def fit_weighted_ensemble(
     x_calibration: Optional[pd.DataFrame] = None,
     y_calibration: Optional[pd.Series] = None,
     fixed_weights: Optional[np.ndarray] = None,
+    fixed_validation_mae: Optional[Dict[str, float]] = None,
 ) -> WeightedEnsemble:
     """Entrena tres familias y aprende pesos solo con el bloque de calibración."""
     estimators = []
     validation_predictions = {}
     names = []
+    validation_mae: Dict[str, float] = dict(fixed_validation_mae or {})
     for kind, label in ENSEMBLE_MODEL_SPECS:
         estimator = make_regression_pipeline(kind)
         estimator.fit(x_train, y_train.astype(float))
@@ -765,12 +767,22 @@ def fit_weighted_ensemble(
                 raise ValueError("Falta el bloque temporal para ponderar los modelos.")
             validation_predictions[label] = estimator.predict(x_calibration)
     if fixed_weights is None:
-        learned_names, weights = learn_ensemble_weights(validation_predictions, y_calibration.astype(float))
+        target_values = y_calibration.astype(float).to_numpy()
+        validation_mae = {
+            name: float(mean_absolute_error(target_values, validation_predictions[name]))
+            for name in names
+        }
+        learned_names, weights = learn_ensemble_weights(
+            validation_predictions, target_values, equal_shrinkage=0.30
+        )
         if learned_names != names:
             raise RuntimeError("El orden de los modelos cambió durante la ponderación del ensemble.")
     else:
         weights = np.asarray(fixed_weights, dtype=float)
-    return WeightedEnsemble(estimators=estimators, weights=weights, names=names)
+    return WeightedEnsemble(
+        estimators=estimators, weights=weights, names=names,
+        validation_mae=validation_mae,
+    )
 
 
 @dataclass
@@ -1160,7 +1172,8 @@ def fit_engine(rows: pd.DataFrame, day: date) -> NBAEngine:
     for stat in MODEL_TARGETS:
         target = f"REG_{stat}" if stat != "PACE" else "PACE"
         production_models[stat] = fit_weighted_ensemble(
-            x_all, data[target], fixed_weights=base_models[stat].weights
+            x_all, data[target], fixed_weights=base_models[stat].weights,
+            fixed_validation_mae=base_models[stat].validation_mae,
         )
 
     return NBAEngine(
@@ -1337,6 +1350,10 @@ def predict_match(
         stat: {name: float(weight) for name, weight in zip(model.names, model.weights)}
         for stat, model in engine.models.items()
     }
+    model_validation_mae = {
+        stat: {name: float(model.validation_mae.get(name, np.nan)) for name in model.names}
+        for stat, model in engine.models.items()
+    }
     total_means = {s: float(np.mean(sims["total"][s])) for s in sims["total"]}
     total_means["PTS"] = home_means["PTS"] + away_means["PTS"]
     return {
@@ -1351,6 +1368,7 @@ def predict_match(
         "simulations": sims,
         "simulation_summary": sim_summary,
         "model_weights": model_weights,
+        "model_validation_mae": model_validation_mae,
         "probability_calibrators": engine.calibrator,
         "home_injury_impacts": sims.get("home_injury_impacts", []),
         "away_injury_impacts": sims.get("away_injury_impacts", []),
