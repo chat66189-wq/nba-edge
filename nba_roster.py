@@ -52,9 +52,9 @@ def classify_injury_status(value: object) -> str | None:
         text,
     ):
         return "OUT"
-    if re.search(r"\b(questionable|doubtful|probable|day[- ]to[- ]day|game[- ]time\s+decision)\b", text):
+    if re.search(r"\b(questionable|doubtful|day[- ]to[- ]day|game[- ]time\s+decision)\b", text):
         return "GTD"
-    if re.search(r"\b(available|active)\b", text):
+    if re.search(r"\b(available|active|probable)\b", text):
         return "Activo"
     return None
 

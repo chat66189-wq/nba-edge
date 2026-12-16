@@ -247,6 +247,12 @@ class RosterHistoryTests(unittest.TestCase):
         self.assertEqual(normalize_player_name("Jose Garcia"), "josegarcia")
         self.assertEqual(normalize_player_name("James, LeBron III"), "lebronjames")
 
+    def test_probable_status_remains_available_not_gtd(self):
+        from nba_roster import classify_injury_status
+        self.assertEqual(classify_injury_status("Probable"), "Activo")
+        self.assertEqual(classify_injury_status("Questionable"), "GTD")
+        self.assertEqual(classify_injury_status("Suspended"), "OUT")
+
     def test_report_only_absences_are_retained_without_cross_team_or_partial_matches(self):
         roster = pd.DataFrame([
             {"PLAYER_NAME": "LeBron James", "TEAM_ABBREVIATION": "LAL", "Status": "Activo",
