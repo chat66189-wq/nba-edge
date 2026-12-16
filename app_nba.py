@@ -2042,7 +2042,53 @@ if data_ready:
                 st.dataframe(high, hide_index=True, use_container_width=True,
                              column_config={"Probabilidad (%)": st.column_config.NumberColumn(format="%.1f%%"),
                                             "P(OT) (%)": st.column_config.NumberColumn(format="%.1f%%")})
-            st.caption("La línea total sugerida (.5) es una línea de apuesta derivada del total proyectado base; no altera la proyección. Estos son candidatos estadísticos, no picks +EV aprobados: sin línea y cuota reales de tu casa no se puede calcular el valor esperado.")
+            st.caption("Los favoritos son candidatos del modelo, no picks +EV aprobados. Sin la cuota y línea reales de tu casa no se puede demostrar valor esperado.")
+
+            st.subheader("Top Picks de puntos · Más / Menos")
+            point_pick_rows = []
+            for p in predictions:
+                market_specs = [
+                    ("Total del partido", "total", p["simulations"]["total_points"], p["total_prediction"]["PTS"], "total_pts"),
+                    (f"Puntos de {p['home_name']} (local)", "home", p["simulations"]["home"]["PTS"], p["home_prediction"]["PTS"], "team_pts"),
+                    (f"Puntos de {p['away_name']} (visitante)", "away", p["simulations"]["away"]["PTS"], p["away_prediction"]["PTS"], "team_pts"),
+                ]
+                for market_name, scope, values, projected_mean, calibration_key in market_specs:
+                    try:
+                        recommendation = best_over_under_pick(
+                            values, float(projected_mean),
+                            p.get("probability_calibrators", {}), calibration_key,
+                        )
+                    except Exception as pick_error:
+                        LOGGER.warning("No se pudo generar pick de puntos para %s: %s", market_name, pick_error)
+                        continue
+                    probability = float(recommendation["p_win"])
+                    point_pick_rows.append({
+                        "Partido": f"{p['home_name']} vs. {p['away_name']}",
+                        "Mercado": market_name,
+                        "Selección": recommendation["label"],
+                        "Línea modelo (.5)": float(recommendation["line"]),
+                        "Probabilidad estimada (%)": probability * 100.0,
+                        "Estado": "Candidato" if probability >= 0.58 else "Sin ventaja clara",
+                    })
+            if point_pick_rows:
+                point_picks = pd.DataFrame(point_pick_rows).sort_values(
+                    "Probabilidad estimada (%)", ascending=False
+                )
+                st.dataframe(
+                    point_picks, hide_index=True, use_container_width=True,
+                    column_config={
+                        "Línea modelo (.5)": st.column_config.NumberColumn(format="%.1f"),
+                        "Probabilidad estimada (%)": st.column_config.NumberColumn(format="%.1f%%"),
+                    },
+                )
+            else:
+                st.info("No se pudieron calcular selecciones Más/Menos con las simulaciones disponibles.")
+            st.caption(
+                "Para cada mercado se elige Más o Menos según la mayor probabilidad calibrada en la línea de medio punto más cercana por debajo de la proyección media. "
+                "La línea es una referencia propia del modelo, no la línea de GanamosVIP/Azar247. "
+                "Al ingresar la línea real de tu casa en la Calculadora +EV, la probabilidad se vuelve a calcular para esa línea concreta. "
+                "Un porcentaje alto no garantiza acierto ni demuestra valor sin considerar la cuota."
+            )
 
             st.subheader("Proyecciones por partido")
             table = _prediction_table(predictions)
