@@ -48,17 +48,22 @@ import requests
 import streamlit as st
 from bs4 import BeautifulSoup
 from sklearn.compose import ColumnTransformer
-from sklearn.ensemble import HistGradientBoostingRegressor
+from sklearn.ensemble import ExtraTreesRegressor, HistGradientBoostingRegressor
 from sklearn.impute import SimpleImputer
-from sklearn.linear_model import LogisticRegression
+from sklearn.linear_model import LogisticRegression, Ridge
 from sklearn.metrics import brier_score_loss, log_loss, mean_absolute_error, mean_squared_error
 from sklearn.pipeline import Pipeline
-from sklearn.preprocessing import OneHotEncoder
+from sklearn.preprocessing import OneHotEncoder, StandardScaler
 
 from nba_api.stats.endpoints import leaguegamelog
 from nba_api.stats.static import teams as nba_teams
 from nba_data_provider import fetch_espn_schedule, fetch_espn_season_logs
 from nba_injury_parser import parse_injury_report_text
+from nba_advanced import (
+    WeightedEnsemble, learn_ensemble_weights, fit_market_calibrators,
+    calibrate_probability, calibrate_settlement_probabilities,
+    sample_joint_residuals, simulation_summary,
+)
 from nba_roster import (current_team_player_history, normalize_team_abbreviation,
                         normalize_player_name as normalize_roster_player_name,
                         classify_injury_status, absence_impact_profile, append_report_only_absences,
@@ -702,8 +707,11 @@ def apply_report_defaults(player_table: pd.DataFrame, report: pd.DataFrame, team
     return apply_report_statuses_to_roster(player_table, report, team_abbr)
 
 
-def make_regression_pipeline() -> Pipeline:
-    numeric = Pipeline([("imputer", SimpleImputer(strategy="median"))])
+def make_regression_pipeline(model_kind: str = "hist") -> Pipeline:
+    numeric_steps = [("imputer", SimpleImputer(strategy="median"))]
+    if model_kind == "ridge":
+        numeric_steps.append(("scale", StandardScaler()))
+    numeric = Pipeline(numeric_steps)
     categorical = Pipeline([
         ("imputer", SimpleImputer(strategy="most_frequent")),
         ("onehot", OneHotEncoder(handle_unknown="ignore", sparse_output=False)),
@@ -712,12 +720,57 @@ def make_regression_pipeline() -> Pipeline:
         [("numeric", numeric, FEATURES), ("categorical", categorical, CATEGORICAL_FEATURES)],
         remainder="drop", sparse_threshold=0.0,
     )
-    model = HistGradientBoostingRegressor(
-        loss="squared_error", learning_rate=0.045, max_iter=140,
-        max_leaf_nodes=15, min_samples_leaf=25, l2_regularization=8.0,
-        early_stopping=False, random_state=RANDOM_SEED,
-    )
+    if model_kind == "hist":
+        model = HistGradientBoostingRegressor(
+            loss="squared_error", learning_rate=0.045, max_iter=140,
+            max_leaf_nodes=15, min_samples_leaf=25, l2_regularization=8.0,
+            early_stopping=False, random_state=RANDOM_SEED,
+        )
+    elif model_kind == "extra_trees":
+        model = ExtraTreesRegressor(
+            n_estimators=120, max_depth=12, min_samples_leaf=4,
+            max_features=0.85, n_jobs=-1, random_state=RANDOM_SEED,
+        )
+    elif model_kind == "ridge":
+        model = Ridge(alpha=35.0)
+    else:
+        raise ValueError(f"Tipo de modelo desconocido: {model_kind}")
     return Pipeline([("preprocess", pre), ("model", model)])
+
+
+ENSEMBLE_MODEL_SPECS = (
+    ("hist", "HistGradient Boosting"),
+    ("extra_trees", "Extra Trees"),
+    ("ridge", "Ridge"),
+)
+
+
+def fit_weighted_ensemble(
+    x_train: pd.DataFrame, y_train: pd.Series,
+    x_calibration: Optional[pd.DataFrame] = None,
+    y_calibration: Optional[pd.Series] = None,
+    fixed_weights: Optional[np.ndarray] = None,
+) -> WeightedEnsemble:
+    """Entrena tres familias y aprende pesos solo con el bloque de calibración."""
+    estimators = []
+    validation_predictions = {}
+    names = []
+    for kind, label in ENSEMBLE_MODEL_SPECS:
+        estimator = make_regression_pipeline(kind)
+        estimator.fit(x_train, y_train.astype(float))
+        estimators.append(estimator)
+        names.append(label)
+        if fixed_weights is None:
+            if x_calibration is None or y_calibration is None:
+                raise ValueError("Falta el bloque temporal para ponderar los modelos.")
+            validation_predictions[label] = estimator.predict(x_calibration)
+    if fixed_weights is None:
+        learned_names, weights = learn_ensemble_weights(validation_predictions, y_calibration.astype(float))
+        if learned_names != names:
+            raise RuntimeError("El orden de los modelos cambió durante la ponderación del ensemble.")
+    else:
+        weights = np.asarray(fixed_weights, dtype=float)
+    return WeightedEnsemble(estimators=estimators, weights=weights, names=names)
 
 
 @dataclass
@@ -730,10 +783,10 @@ class ResidualBundle:
 
 @dataclass
 class NBAEngine:
-    models: Dict[str, Pipeline]
+    models: Dict[str, Any]
     residuals: ResidualBundle
     overtime_pool: np.ndarray
-    calibrator: Optional[LogisticRegression]
+    calibrator: Dict[str, LogisticRegression]
     backtest: pd.DataFrame
     backtest_games: int
     train_rows: pd.DataFrame
@@ -818,10 +871,9 @@ def _sample_regulation(
     n: int, rng: np.random.Generator,
 ) -> Tuple[Dict[str, np.ndarray], Dict[str, np.ndarray]]:
     m = len(bundle.independent)
-    idx = rng.integers(0, m, size=n)
-    pace_idx = rng.integers(0, len(bundle.pace_shock), size=n)
-    pace = bundle.pace_shock[pace_idx]
-    residual_matrix = bundle.independent[idx] + np.outer(pace, bundle.beta)
+    residual_matrix = sample_joint_residuals(
+        bundle.independent, bundle.pace_shock, bundle.beta, n, rng
+    )
     home: Dict[str, np.ndarray] = {}
     away: Dict[str, np.ndarray] = {}
     for stat in TARGETS:
@@ -963,16 +1015,9 @@ def simulate_joint(
     }
 
 
-def _calibration_probability(cal_pairs: pd.DataFrame) -> Optional[LogisticRegression]:
-    if len(cal_pairs) < 35:
-        return None
-    margin_pred = cal_pairs["PRED_PTS_HOME"].to_numpy(float) - cal_pairs["PRED_PTS_AWAY"].to_numpy(float)
-    labels = (cal_pairs["PTS_HOME"].to_numpy(float) > cal_pairs["PTS_AWAY"].to_numpy(float)).astype(int)
-    if len(np.unique(labels)) < 2:
-        return None
-    model = LogisticRegression(C=1.0, solver="lbfgs", max_iter=1000)
-    model.fit(margin_pred.reshape(-1, 1), labels)
-    return model
+def _calibration_probability(cal_pairs: pd.DataFrame) -> Dict[str, LogisticRegression]:
+    """Platt scaling independiente para ganador, margen, puntos y estadísticas."""
+    return fit_market_calibrators(cal_pairs)
 
 
 def _safe_logloss(y: Sequence[int], p: Sequence[float]) -> float:
@@ -993,8 +1038,9 @@ def _probability_metrics(y: Sequence[int], p: Sequence[float]) -> Tuple[float, f
 
 
 def calculate_backtest(
-    test_rows: pd.DataFrame, models: Dict[str, Pipeline], bundle: ResidualBundle,
+    test_rows: pd.DataFrame, models: Dict[str, Any], bundle: ResidualBundle,
     overtime_pool: np.ndarray, n_sims: int = N_BACKTEST_SIMULATIONS,
+    calibrators: Optional[Dict[str, LogisticRegression]] = None,
 ) -> Tuple[pd.DataFrame, int]:
     if test_rows.empty:
         return pd.DataFrame(), 0
@@ -1019,7 +1065,8 @@ def calculate_backtest(
         actual_total_pts = actual_h_pts + actual_a_pts
         pred_margin = float(np.mean(sim["margin"]))
         pred_total_pts = float(np.mean(sim["total_points"]))
-        p_ml = float(np.mean(np.asarray(sim["margin"]) > 0))
+        p_ml_raw = float(np.mean(np.asarray(sim["margin"]) > 0))
+        p_ml = calibrate_probability(calibrators, "margin", p_ml_raw)
         y_ml = int(actual_margin > 0)
 
         all_actual["margin"].append(actual_margin); all_pred["margin"].append(pred_margin)
@@ -1029,7 +1076,8 @@ def calculate_backtest(
 
         # Probabilidades de over/under evaluadas sobre la propia línea justa del modelo,
         # no sobre una cuota de cierre (NBA.com no entrega cuotas históricas).
-        p_over_total = float(np.mean(sim["total_points"] > pred_total_pts))
+        p_over_total_raw = float(np.mean(sim["total_points"] > pred_total_pts))
+        p_over_total = calibrate_probability(calibrators, "total_pts", p_over_total_raw)
         event_y["total_pts"].append(int(actual_total_pts > pred_total_pts)); event_p["total_pts"].append(p_over_total)
 
         team_actuals = [("HOME", game), ("AWAY", game)]
@@ -1037,7 +1085,8 @@ def calculate_backtest(
             actual_pts = float(game[f"PTS_{side}"])
             pred_pts = float(np.mean(sim[side.lower()]["PTS"]))
             all_actual["team_pts"].append(actual_pts); all_pred["team_pts"].append(pred_pts)
-            p_over = float(np.mean(sim[side.lower()]["PTS"] > pred_pts))
+            p_over_raw = float(np.mean(sim[side.lower()]["PTS"] > pred_pts))
+            p_over = calibrate_probability(calibrators, "team_pts", p_over_raw)
             event_y["team_pts"].append(int(actual_pts > pred_pts)); event_p["team_pts"].append(p_over)
 
         for stat in ["REB", "AST", "FG3M", "TOV", "BLK"]:
@@ -1045,7 +1094,8 @@ def calculate_backtest(
             pred = float(np.mean(sim["total"][stat]))
             all_actual[stat].append(actual); all_pred[stat].append(pred)
             event_y[stat].append(int(actual > pred))
-            event_p[stat].append(float(np.mean(sim["total"][stat] > pred)))
+            raw_over = float(np.mean(sim["total"][stat] > pred))
+            event_p[stat].append(calibrate_probability(calibrators, f"stat_total_{stat}", raw_over))
 
     records = []
     for label, key in [("Moneyline", "margin"), ("Hándicap (línea 0)", "margin"), ("Total puntos", "total_pts"),
@@ -1080,14 +1130,15 @@ def fit_engine(rows: pd.DataFrame, day: date) -> NBAEngine:
     if len(train) < 300 or len(calibration) < 80 or len(test) < 80:
         raise ValueError(f"Split temporal insuficiente: train={len(train)}, calibración={len(calibration)}, test={len(test)}.")
 
-    base_models: Dict[str, Pipeline] = {}
+    base_models: Dict[str, WeightedEnsemble] = {}
     x_train = train[FEATURES + CATEGORICAL_FEATURES]
+    x_calibration = calibration[FEATURES + CATEGORICAL_FEATURES]
     LOGGER.info("Split cronológico 70/10/20: train=%d, calibración=%d, test=%d", len(train), len(calibration), len(test))
     for stat in MODEL_TARGETS:
         target = f"REG_{stat}" if stat != "PACE" else "PACE"
-        model = make_regression_pipeline()
-        model.fit(x_train, train[target].astype(float))
-        base_models[stat] = model
+        base_models[stat] = fit_weighted_ensemble(
+            x_train, train[target], x_calibration, calibration[target]
+        )
 
     cal_pred = _predict_split(base_models, calibration)
     calibration = calibration.reset_index(drop=True)
@@ -1099,16 +1150,18 @@ def fit_engine(rows: pd.DataFrame, day: date) -> NBAEngine:
     calibrator = _calibration_probability(cal_pairs)
 
     # Backtest: último 20% cronológico reservado; no interviene en el ajuste ni calibración.
-    backtest, backtest_games = calculate_backtest(test, base_models, residual_bundle, overtime_pool)
+    backtest, backtest_games = calculate_backtest(
+        test, base_models, residual_bundle, overtime_pool, calibrators=calibrator
+    )
 
     # Modelo de producción reentrenado con toda la información previa a la fecha analizada.
-    production_models: Dict[str, Pipeline] = {}
+    production_models: Dict[str, WeightedEnsemble] = {}
     x_all = data[FEATURES + CATEGORICAL_FEATURES]
     for stat in MODEL_TARGETS:
         target = f"REG_{stat}" if stat != "PACE" else "PACE"
-        model = make_regression_pipeline()
-        model.fit(x_all, data[target].astype(float))
-        production_models[stat] = model
+        production_models[stat] = fit_weighted_ensemble(
+            x_all, data[target], fixed_weights=base_models[stat].weights
+        )
 
     return NBAEngine(
         models=production_models, residuals=residual_bundle, overtime_pool=overtime_pool,
@@ -1278,11 +1331,12 @@ def predict_match(
     home_means["PTS"] = points_from_boxscore_means(home_means["FG2M"], home_means["FG3M"], home_means["FTM"])
     away_means["PTS"] = points_from_boxscore_means(away_means["FG2M"], away_means["FG3M"], away_means["FTM"])
     # Calibrar sobre el margen ya ajustado por las bajas, no sobre la línea base sin lesiones.
-    calibrated_win = raw_win
-    if engine.calibrator is not None:
-        margin_reg = home_means["PTS"] - away_means["PTS"]
-        calibrated_win = float(engine.calibrator.predict_proba(np.array([[margin_reg]]))[0, 1])
-        calibrated_win = float(np.clip(0.65 * raw_win + 0.35 * calibrated_win, 0.001, 0.999))
+    calibrated_win = calibrate_probability(engine.calibrator, "margin", raw_win)
+    sim_summary = simulation_summary(sims)
+    model_weights = {
+        stat: {name: float(weight) for name, weight in zip(model.names, model.weights)}
+        for stat, model in engine.models.items()
+    }
     total_means = {s: float(np.mean(sims["total"][s])) for s in sims["total"]}
     total_means["PTS"] = home_means["PTS"] + away_means["PTS"]
     return {
@@ -1295,6 +1349,9 @@ def predict_match(
         "fair_handicap_away": -float(np.mean(sims["margin"])),
         "ot_probability": float(sims["regulation_tie_probability"]),
         "simulations": sims,
+        "simulation_summary": sim_summary,
+        "model_weights": model_weights,
+        "probability_calibrators": engine.calibrator,
         "home_injury_impacts": sims.get("home_injury_impacts", []),
         "away_injury_impacts": sims.get("away_injury_impacts", []),
         "backtest": engine.backtest,
@@ -1309,6 +1366,14 @@ def _settlement_probabilities(wins: np.ndarray, pushes: np.ndarray) -> Tuple[flo
     p_push = float(np.mean(pushes))
     p_loss = max(0.0, 1.0 - p_win - p_push)
     return p_win, p_push, p_loss
+
+
+def _probability_calibration_key(stat: str, scope: str) -> str:
+    stat = str(stat).upper()
+    scope = str(scope).lower()
+    if stat == "PTS":
+        return "total_pts" if scope == "total" else "team_pts"
+    return f"stat_{'total' if scope == 'total' else 'team'}_{stat}"
 
 
 def evaluate_value(
@@ -1339,12 +1404,21 @@ def evaluate_value(
         else:
             raise ValueError("Selección debe ser over o under.")
         p_win, p_push, p_loss = _settlement_probabilities(wins, pushes)
+        p_win, p_push, p_loss = calibrate_settlement_probabilities(
+            prediction.get("probability_calibrators", {}),
+            _probability_calibration_key(stat, team),
+            p_win, p_push, p_loss, higher_is_win=(side == "over"),
+        )
     elif market == "spread":
         if line is None:
             raise ValueError("Ingresá el hándicap con signo del equipo seleccionado, por ejemplo -4.5.")
         adjusted = sims["margin"] + line if side == "home" else -sims["margin"] + line
         wins, pushes = adjusted > 0, np.isclose(adjusted, 0)
         p_win, p_push, p_loss = _settlement_probabilities(wins, pushes)
+        p_win, p_push, p_loss = calibrate_settlement_probabilities(
+            prediction.get("probability_calibrators", {}), "margin",
+            p_win, p_push, p_loss, higher_is_win=(side == "home"),
+        )
     elif market == "parity":
         total = np.asarray(sims["total_points"]).astype(int)
         wins = (total % 2 == 0) if side == "even" else (total % 2 == 1)
@@ -1458,10 +1532,10 @@ st.markdown("""
 @import url('https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=Manrope:wght@400;500;600;700;800&display=swap');
 :root { color-scheme: dark; }
 html, body, [class*="css"] { font-family: 'Manrope', sans-serif; }
-.stApp { background: radial-gradient(circle at 8% 0%, #16283a 0, #0a1019 38%, #080d14 100%); color: #eaf1f8; }
-.block-container { padding-top: 1.3rem; max-width: 1500px; }
-[data-testid="stSidebar"] { background: #0c1520; border-right: 1px solid #223549; }
-[data-testid="stMetric"] { background: linear-gradient(145deg, rgba(22,39,57,.92), rgba(13,22,33,.92)); border: 1px solid #29445b; padding: 14px 16px; border-radius: 14px; }
+.stApp { background: radial-gradient(circle at 86% 3%, rgba(29,87,116,.25) 0, transparent 28%), radial-gradient(circle at 7% 18%, rgba(35,66,95,.28) 0, transparent 30%), linear-gradient(145deg, #080e17 0%, #0b1420 48%, #07101a 100%); color: #eaf1f8; }
+.block-container { padding-top: 1.1rem; max-width: 1540px; }
+[data-testid="stSidebar"] { background: linear-gradient(180deg, #0d1a28 0%, #09131f 100%); border-right: 1px solid #29475e; }
+[data-testid="stMetric"] { background: linear-gradient(145deg, rgba(22,43,63,.94), rgba(10,20,32,.96)); border: 1px solid #31516a; padding: 15px 16px; border-radius: 16px; box-shadow: 0 8px 26px rgba(0,0,0,.14); }
 [data-testid="stMetricValue"] { color: #e8f7ff; font-family: 'DM Mono', monospace; }
 [data-testid="stMetricLabel"] { color: #90a9bf; }
 .stTabs [data-baseweb="tab-list"] { gap: 8px; background: #101b28; border: 1px solid #22374c; padding: 6px; border-radius: 14px; }
@@ -1471,7 +1545,11 @@ html, body, [class*="css"] { font-family: 'Manrope', sans-serif; }
 .stButton > button:hover { border-color: #72c4e9; color: white; }
 div[data-testid="stDataFrame"] { border: 1px solid #263c50; border-radius: 12px; overflow: hidden; }
 section[data-testid="stExpander"] { border: 1px solid #263c50; border-radius: 12px; background: rgba(13,24,36,.7); }
-.hero { padding: 22px 24px; border: 1px solid #2b5068; border-radius: 18px; background: linear-gradient(110deg, rgba(21,54,76,.95), rgba(11,22,34,.95)); margin-bottom: 16px; }
+.hero { position: relative; overflow: hidden; padding: 26px 28px; border: 1px solid #39718d; border-radius: 20px; background: linear-gradient(112deg, rgba(22,66,91,.97) 0%, rgba(13,34,51,.97) 58%, rgba(9,22,35,.98) 100%); margin-bottom: 13px; box-shadow: 0 16px 42px rgba(0,0,0,.23); }
+.hero:after { content: ""; position: absolute; width: 230px; height: 230px; right: 5%; top: -105px; border: 1px solid rgba(124,218,246,.22); border-radius: 50%; box-shadow: 0 0 0 22px rgba(124,218,246,.035), 0 0 0 48px rgba(124,218,246,.025), 0 0 55px rgba(72,184,220,.12); pointer-events: none; }
+.hero-chips { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 22px; }
+.hero-chip { border: 1px solid #29485f; background: rgba(13,29,44,.78); color: #a9c7d9; padding: 7px 11px; border-radius: 999px; font-family: 'DM Mono', monospace; font-size: 10px; letter-spacing: .08em; }
+.section-kicker { color: #73cbe8; font-family: 'DM Mono', monospace; font-size: 10px; letter-spacing: .15em; margin-bottom: 5px; }
 .hero-kicker { color: #71c8eb; font-family: 'DM Mono', monospace; font-size: 11px; letter-spacing: .18em; }
 .hero-title { font-size: 28px; font-weight: 800; letter-spacing: -.04em; margin: 4px 0; }
 .hero-sub { color: #a6bfd2; font-size: 13px; }
@@ -1484,7 +1562,13 @@ st.markdown(f"""
 <div class="hero">
   <div class="hero-kicker">SPORTS QUANT · NBA · FREE DATA STACK</div>
   <div class="hero-title">NBA EDGE <span style="color:#66c9ec">/</span> Predictive Analytics</div>
-  <div class="hero-sub">Modelos por estadística · Lesiones y rotación · Monte Carlo multivariado · Backtest fuera de muestra</div>
+  <div class="hero-sub">Ensemble cuantitativo · Calibración de probabilidades · Simulación multivariada · Validación temporal</div>
+</div>
+<div class="hero-chips">
+  <span class="hero-chip">03 MODELOS INDEPENDIENTES</span>
+  <span class="hero-chip">PLATT SCALING POR MERCADO</span>
+  <span class="hero-chip">MONTE CARLO CONJUNTO</span>
+  <span class="hero-chip">DATOS LOCALES · SIN APIS PAGAS</span>
 </div>
 """, unsafe_allow_html=True)
 
@@ -1715,6 +1799,7 @@ with st.sidebar:
     simulations = st.select_slider("Simulaciones Monte Carlo", options=[25_000, 40_000, 60_000, 100_000], value=25_000)
     bankroll = st.number_input("Bankroll", min_value=0.0, value=10000.0, step=500.0)
     refresh = st.button("Actualizar datos NBA", use_container_width=True)
+    st.markdown("<div class='section-kicker'>MOTOR CUANTITATIVO</div>", unsafe_allow_html=True)
     st.caption("Datos gratuitos: NBA.com Stats y reporte oficial NBA. Las cuotas se cargan manualmente.")
 
 # Comprobar snapshots locales antes de intentar la carga online/fallback.
@@ -1780,6 +1865,18 @@ if data_ready:
                f" · {coverage} · Fuente: {'; '.join(source_notes) if source_notes else 'no declarada en manifest'} · "
                f"Consulta ART: {datetime.now(ZoneInfo(LOCAL_TZ)).strftime('%d/%m/%Y %H:%M:%S')}")
     st.info("Zonas horarias: la fecha del calendario y del reporte NBA se interpreta en Eastern Time (ET). La hora de consulta y el registro de picks se muestran en Argentina (ART, UTC−3). Verificá siempre la fecha ET cuando un partido sea cerca de la medianoche argentina.")
+    pts_ensemble = engine.models.get("PTS")
+    if pts_ensemble is not None:
+        st.markdown("<div class='section-kicker'>ESTADO DEL MOTOR · ENSEMBLE / CALIBRACIÓN</div>", unsafe_allow_html=True)
+        q1, q2, q3 = st.columns(3)
+        q1.metric("Modelos independientes", "03")
+        q2.metric("Familias calibradas", str(len(engine.calibrator)))
+        q3.metric("Partidos de validación", str(engine.backtest_games))
+        composition = " · ".join(
+            f"{name}: {weight:.0%}" for name, weight in zip(pts_ensemble.names, pts_ensemble.weights)
+        )
+        st.caption("Ponderación del ensemble para la proyección de puntos: " + composition +
+                   ". Los pesos se aprenden en el bloque de calibración y se aplican al modelo de producción.")
     if injury_message:
         if injury_url:
             st.markdown(f"<span class='small-muted'>Lesiones: {injury_message} · <a href='{injury_url}' target='_blank'>Abrir PDF oficial</a></span>", unsafe_allow_html=True)
@@ -1965,6 +2062,18 @@ if data_ready:
                     m3.metric(f"Hándicap · {p['home_name']}", home_line)
                     st.caption(f"{p['away_name']}: {away_line} · Negativo = favorito; positivo = underdog.")
                     m4.metric("Probabilidad OT", f"{p['ot_probability']:.1%}")
+                    summary = p.get("simulation_summary", {})
+                    s1, s2, s3 = st.columns(3)
+                    s1.metric("Margen P10–P90", f"{summary.get('margin_p10', 0):+.1f} / {summary.get('margin_p90', 0):+.1f}")
+                    s2.metric("Total P10–P90", f"{summary.get('total_p10', 0):.1f} / {summary.get('total_p90', 0):.1f}")
+                    s3.metric("Error Monte Carlo", f"±{summary.get('home_win_mcse', 0) * 1.96:.1%}")
+                    pts_weights = p.get("model_weights", {}).get("PTS", {})
+                    weight_text = " · ".join(f"{name} {weight:.0%}" for name, weight in pts_weights.items())
+                    st.caption(
+                        f"Rangos centrales de simulación (percentiles 10–90) · "
+                        f"{int(summary.get('n', 0)):,} escenarios conjuntos · "
+                        f"Modelos de puntos: {weight_text or 'pesos no disponibles'}"
+                    )
 
     # -------------------------------------------------------------------------
     # TAB 2 — CALCULADORA DE VALOR Y COMBINADAS
@@ -2113,7 +2222,7 @@ if data_ready:
             with st.expander("Interpretación y límites del backtest"):
                 st.markdown("""
 - **MAE/RMSE:** error de proyección en unidades del mercado.
-- **Brier/Log-Loss:** se calculan para eventos Over/Under sobre la línea justa generada por el propio modelo; no son evaluación contra líneas históricas de la casa porque no se descargan cuotas ni cierres históricos.
+- **Brier/Log-Loss:** ahora evalúan probabilidades calibradas en el bloque final reservado; las líneas se generan sobre la distribución estimada, no son cuotas históricas de la casa.
 - **Hándicap:** se evalúa el margen a línea 0 como proxy. No se dispone de líneas históricas de mercado para medir CLV ni rentabilidad real de spreads.
 - **OT:** las estadísticas de partidos con prórroga se separan aproximadamente por minutos de equipo (240 frente a 265, 290, etc.). No equivale a reconstruir cada evento de los periodos extra.
 - **Lesiones históricas:** este backtest no reconstruye reportes históricos de lesiones prepartido; los ajustes de lesiones solo se aplican en la predicción actual.
