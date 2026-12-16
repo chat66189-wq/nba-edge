@@ -5,7 +5,8 @@ y con estimaciones producidas por el motor principal.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from math import floor
 from statistics import NormalDist
 from typing import Any, Mapping, Sequence
 
@@ -20,6 +21,7 @@ class WeightedEnsemble:
     estimators: list[Any]
     weights: np.ndarray
     names: list[str]
+    validation_mae: dict[str, float] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         self.weights = np.asarray(self.weights, dtype=float).reshape(-1)
@@ -44,7 +46,7 @@ class WeightedEnsemble:
 def learn_ensemble_weights(
     predictions: Mapping[str, Sequence[float]],
     actual: Sequence[float],
-    equal_shrinkage: float = 0.55,
+    equal_shrinkage: float = 0.30,
 ) -> tuple[list[str], np.ndarray]:
     """Pondera por error de calibración, contrayendo hacia pesos iguales para evitar sobreajuste."""
     names = list(predictions)
@@ -196,6 +198,46 @@ def calibrate_settlement_probabilities(
     return calibrated_win / total, push / total, calibrated_loss / total
 
 
+def best_over_under_pick(
+    values: Sequence[float],
+    projected_mean: float,
+    calibrators: Mapping[str, LogisticRegression] | None,
+    market_key: str,
+) -> dict[str, float | str]:
+    """Elige Más/Menos con mayor probabilidad en la línea de medio punto del modelo.
+
+    La línea es una referencia derivada de la proyección, no una cuota/línea de una casa.
+    """
+    samples = np.asarray(values, dtype=float).reshape(-1)
+    samples = samples[np.isfinite(samples)]
+    if len(samples) < 100:
+        raise ValueError("Se necesitan al menos 100 simulaciones válidas para recomendar Más/Menos.")
+    if not np.isfinite(float(projected_mean)):
+        raise ValueError("La proyección media debe ser finita.")
+    model_line = float(floor(float(projected_mean)) + 0.5)
+    over_wins = samples > model_line
+    under_wins = samples < model_line
+    pushes = np.isclose(samples, model_line)
+    p_over = float(np.mean(over_wins))
+    p_under = float(np.mean(under_wins))
+    p_push = float(np.mean(pushes))
+    p_over, p_push, p_under = calibrate_settlement_probabilities(
+        calibrators, market_key, p_over, p_push, p_under, higher_is_win=True
+    )
+    choose_over = p_over >= p_under
+    chosen_probability = p_over if choose_over else p_under
+    return {
+        "line": model_line,
+        "side": "over" if choose_over else "under",
+        "label": "MÁS" if choose_over else "MENOS",
+        "p_win": float(chosen_probability),
+        "p_over": float(p_over),
+        "p_under": float(p_under),
+        "p_push": float(p_push),
+        "raw_best_probability": float(max(float(np.mean(over_wins)), float(np.mean(under_wins)))),
+    }
+
+
 def sample_joint_residuals(
     independent: np.ndarray,
     pace_shock: np.ndarray,
@@ -236,7 +278,9 @@ def simulation_summary(simulation: Mapping[str, Any]) -> dict[str, float]:
         "total_p50": float(np.quantile(total, 0.50)),
         "total_p90": float(np.quantile(total, 0.90)),
         "home_pts_p10": float(np.quantile(home, 0.10)),
+        "home_pts_p50": float(np.quantile(home, 0.50)),
         "home_pts_p90": float(np.quantile(home, 0.90)),
         "away_pts_p10": float(np.quantile(away, 0.10)),
+        "away_pts_p50": float(np.quantile(away, 0.50)),
         "away_pts_p90": float(np.quantile(away, 0.90)),
     }
