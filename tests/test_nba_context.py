@@ -111,8 +111,8 @@ class NBAContextTests(unittest.TestCase):
         # Fifth game is the third home game; prior home games 1 and 3 average 105.
         self.assertAlmostEqual(result.loc[4, "OWN_PTS_HOME_L2"], 105.0)
         self.assertAlmostEqual(result.loc[4, "ALLOW_REB_HOME_L2"], 38.5)
-        # Away features must not leak into the home-only series.
-        self.assertTrue(np.isnan(result.loc[4, "OWN_PTS_AWAY_L2"]))
+        # The away series is separately calculated from prior away games only.
+        self.assertAlmostEqual(result.loc[4, "OWN_PTS_AWAY_L2"], 92.5)
 
 
 
