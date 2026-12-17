@@ -75,7 +75,7 @@ from nba_roster import (current_team_player_history, normalize_team_abbreviation
 from nba_context import (
     DERIVED_CONTEXT_STATS, PLAYER_CONTEXT_STATS, VARIABILITY_STATS, TREND_STATS,
     add_boxscore_context_features, attach_player_rotation_context,
-    add_advanced_rolling_features,
+    add_advanced_rolling_features, add_venue_rolling_features, VENUE_STATS,
 )
 
 
@@ -387,6 +387,15 @@ def feature_columns() -> List[str]:
             cols.extend([f"ALLOW_{stat}_L{window}", f"OPP_ALLOW_{stat}_L{window}"])
         for stat in VARIABILITY_STATS:
             cols.extend([f"OWN_{stat}_SD_L{window}", f"OPP_OWN_{stat}_SD_L{window}"])
+        for stat in VENUE_STATS:
+            cols.append(f"OWN_{stat}_HOME_L{window}")
+            cols.append(f"OWN_{stat}_AWAY_L{window}")
+            if stat != "PACE":
+                for venue in ("HOME", "AWAY"):
+                    cols.append(f"ALLOW_{stat}_{venue}_L{window}")
+                    cols.append(f"OPP_ALLOW_{stat}_{venue}_L{window}")
+            for venue in ("HOME", "AWAY"):
+                cols.append(f"OPP_OWN_{stat}_{venue}_L{window}")
     for stat in TREND_STATS:
         cols.extend([f"OWN_{stat}_TREND_5_15", f"OPP_OWN_{stat}_TREND_5_15"])
     return list(dict.fromkeys(cols))
@@ -473,6 +482,7 @@ def build_team_game_rows(raw: pd.DataFrame, player_rows: Optional[pd.DataFrame] 
     df = add_boxscore_context_features(df)
     df = attach_player_rotation_context(df, player_rows)
     df = add_advanced_rolling_features(df, ROLLING_WINDOWS)
+    df = add_venue_rolling_features(df, ROLLING_WINDOWS)
 
     rolling_columns = [c for c in df.columns if c.startswith("OWN_") or c.startswith("ALLOW_")] + [
         "REST_DAYS", "B2B", "GAMES_PRIOR", "GAMES_LAST_7", "GAMES_LAST_14"
@@ -488,7 +498,7 @@ def build_team_game_rows(raw: pd.DataFrame, player_rows: Optional[pd.DataFrame] 
     return df.sort_values(["GAME_DATE", "GAME_ID", "IS_HOME"], ascending=[True, True, False]).reset_index(drop=True)
 
 
-def team_snapshot(rows: pd.DataFrame, team_abbr: str, day: date) -> Dict[str, float]:
+def team_snapshot(rows: pd.DataFrame, team_abbr: str, day: date, is_home: int) -> Dict[str, float]:
     hist = rows.loc[(rows["TEAM_ABBREVIATION"] == team_abbr) & (rows["GAME_DATE"].dt.date < day)].sort_values(
         ["GAME_DATE", "GAME_ID"]
     )
@@ -512,6 +522,24 @@ def team_snapshot(rows: pd.DataFrame, team_abbr: str, day: date) -> Dict[str, fl
             snap[f"OWN_{stat}_SD_L{window}"] = (
                 float(values.std(ddof=0)) if len(values) >= 3 else np.nan
             )
+    venue = "HOME" if int(is_home) == 1 else "AWAY"
+    venue_hist = hist.loc[pd.to_numeric(hist["IS_HOME"], errors="coerce").eq(int(is_home))]
+    for window in ROLLING_WINDOWS:
+        venue_recent = venue_hist.tail(window)
+        for stat in VENUE_STATS:
+            source = "PACE" if stat == "PACE" else f"REG_{stat}"
+            values = pd.to_numeric(venue_recent[source], errors="coerce").dropna()
+            snap[f"OWN_{stat}_{venue}_L{window}"] = float(values.mean()) if len(values) >= 2 else np.nan
+            if stat != "PACE":
+                allowed = pd.to_numeric(venue_recent[f"OPP_REG_{stat}"], errors="coerce").dropna()
+                snap[f"ALLOW_{stat}_{venue}_L{window}"] = float(allowed.mean()) if len(allowed) >= 2 else np.nan
+    # Las columnas de la sede opuesta no son aplicables a este partido futuro.
+    other_venue = "AWAY" if venue == "HOME" else "HOME"
+    for window in ROLLING_WINDOWS:
+        for stat in VENUE_STATS:
+            snap[f"OWN_{stat}_{other_venue}_L{window}"] = np.nan
+            if stat != "PACE":
+                snap[f"ALLOW_{stat}_{other_venue}_L{window}"] = np.nan
     for stat in TREND_STATS:
         short = pd.to_numeric(hist.tail(5)[f"REG_{stat}"], errors="coerce").mean()
         long = pd.to_numeric(hist.tail(15)[f"REG_{stat}"], errors="coerce").mean()
@@ -526,8 +554,8 @@ def team_snapshot(rows: pd.DataFrame, team_abbr: str, day: date) -> Dict[str, fl
 
 
 def build_future_features(home: dict, away: dict, rows: pd.DataFrame, day: date) -> pd.DataFrame:
-    hs = team_snapshot(rows, home["abbreviation"], day)
-    aws = team_snapshot(rows, away["abbreviation"], day)
+    hs = team_snapshot(rows, home["abbreviation"], day, is_home=1)
+    aws = team_snapshot(rows, away["abbreviation"], day, is_home=0)
     home_row: Dict[str, Any] = {"TEAM_ABBREVIATION": home["abbreviation"], "OPP_ABBREV": away["abbreviation"], "IS_HOME": 1}
     home_row.update(hs)
     home_row.update({f"OPP_{k}": v for k, v in aws.items()})
