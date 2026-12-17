@@ -72,6 +72,11 @@ from nba_roster import (current_team_player_history, normalize_team_abbreviation
                         has_valid_visible_player_stats, half_point_line, format_recommended_total_line,
                         format_signed_half_line, format_matchup_handicap_lines,
                         apply_report_statuses_to_roster)
+from nba_context import (
+    DERIVED_CONTEXT_STATS, PLAYER_CONTEXT_STATS, VARIABILITY_STATS, TREND_STATS,
+    add_boxscore_context_features, attach_player_rotation_context,
+    add_advanced_rolling_features,
+)
 
 
 # =============================================================================
@@ -367,20 +372,30 @@ def download_player_history(day: date, force: bool = False) -> pd.DataFrame:
 
 
 def feature_columns() -> List[str]:
-    cols = ["IS_HOME", "REST_DAYS", "B2B", "GAMES_PRIOR", "OPP_REST_DAYS", "OPP_B2B", "OPP_GAMES_PRIOR"]
+    cols = [
+        "IS_HOME", "REST_DAYS", "B2B", "GAMES_PRIOR",
+        "GAMES_LAST_7", "GAMES_LAST_14",
+        "OPP_REST_DAYS", "OPP_B2B", "OPP_GAMES_PRIOR",
+        "OPP_GAMES_LAST_7", "OPP_GAMES_LAST_14",
+    ]
     rate_stats = ["PACE", "ORTG", "DRTG"]
+    context_stats = DERIVED_CONTEXT_STATS + PLAYER_CONTEXT_STATS
     for window in ROLLING_WINDOWS:
-        for stat in ROLLING_STATS + rate_stats:
+        for stat in ROLLING_STATS + rate_stats + context_stats:
             cols.extend([f"OWN_{stat}_L{window}", f"OPP_OWN_{stat}_L{window}"])
         for stat in ROLLING_STATS:
             cols.extend([f"ALLOW_{stat}_L{window}", f"OPP_ALLOW_{stat}_L{window}"])
+        for stat in VARIABILITY_STATS:
+            cols.extend([f"OWN_{stat}_SD_L{window}", f"OPP_OWN_{stat}_SD_L{window}"])
+    for stat in TREND_STATS:
+        cols.extend([f"OWN_{stat}_TREND_5_15", f"OPP_OWN_{stat}_TREND_5_15"])
     return list(dict.fromkeys(cols))
 
 
 FEATURES = feature_columns()
 
 
-def build_team_game_rows(raw: pd.DataFrame) -> pd.DataFrame:
+def build_team_game_rows(raw: pd.DataFrame, player_rows: Optional[pd.DataFrame] = None) -> pd.DataFrame:
     required = {
         "GAME_ID", "GAME_DATE", "TEAM_ID", "TEAM_ABBREVIATION", "MATCHUP", "MIN",
         "FGA", "FTA", "FGM", "FG3M", "FTM", "OREB", "DREB", "REB", "AST", "BLK", "TOV", "PF", "PTS",
@@ -452,8 +467,15 @@ def build_team_game_rows(raw: pd.DataFrame) -> pd.DataFrame:
                 lambda s, w=window: s.shift(1).rolling(w, min_periods=1).mean()
             )
 
+    # Contexto derivado de oportunidades/eficiencia y de la rotación individual.
+    # Las métricas de jugadores solo se conservan cuando sus boxscores coinciden
+    # razonablemente con los totales oficiales del equipo.
+    df = add_boxscore_context_features(df)
+    df = attach_player_rotation_context(df, player_rows)
+    df = add_advanced_rolling_features(df, ROLLING_WINDOWS)
+
     rolling_columns = [c for c in df.columns if c.startswith("OWN_") or c.startswith("ALLOW_")] + [
-        "REST_DAYS", "B2B", "GAMES_PRIOR"
+        "REST_DAYS", "B2B", "GAMES_PRIOR", "GAMES_LAST_7", "GAMES_LAST_14"
     ]
     opp_features = df[["GAME_ID", "TEAM_ABBREVIATION"] + rolling_columns].copy()
     opp_rename = {"TEAM_ABBREVIATION": "OPP_ABBREV"}
@@ -480,10 +502,26 @@ def team_snapshot(rows: pd.DataFrame, team_abbr: str, day: date) -> Dict[str, fl
             snap[f"ALLOW_{stat}_L{window}"] = float(recent[f"OPP_REG_{stat}"].mean())
         for stat in ("PACE", "ORTG", "DRTG"):
             snap[f"OWN_{stat}_L{window}"] = float(recent[stat].mean())
+        for stat in DERIVED_CONTEXT_STATS + PLAYER_CONTEXT_STATS:
+            snap[f"OWN_{stat}_L{window}"] = (
+                float(recent[stat].mean()) if stat in recent and recent[stat].notna().any() else np.nan
+            )
+        for stat in VARIABILITY_STATS:
+            source = f"REG_{stat}" if stat != "PACE" else "PACE"
+            values = pd.to_numeric(recent[source], errors="coerce").dropna()
+            snap[f"OWN_{stat}_SD_L{window}"] = (
+                float(values.std(ddof=0)) if len(values) >= 3 else np.nan
+            )
+    for stat in TREND_STATS:
+        short = pd.to_numeric(hist.tail(5)[f"REG_{stat}"], errors="coerce").mean()
+        long = pd.to_numeric(hist.tail(15)[f"REG_{stat}"], errors="coerce").mean()
+        snap[f"OWN_{stat}_TREND_5_15"] = float(short - long) if np.isfinite(short) and np.isfinite(long) else np.nan
     rest = min(7, max(0, (pd.Timestamp(day) - hist["GAME_DATE"].max()).days))
     snap["REST_DAYS"] = float(rest)
     snap["B2B"] = int(rest <= 1)
     snap["GAMES_PRIOR"] = float(len(hist))
+    snap["GAMES_LAST_7"] = float((hist["GAME_DATE"] > pd.Timestamp(day) - pd.Timedelta(days=7)).sum())
+    snap["GAMES_LAST_14"] = float((hist["GAME_DATE"] > pd.Timestamp(day) - pd.Timedelta(days=14)).sum())
     return snap
 
 
@@ -525,7 +563,8 @@ def team_player_table(player_rows: pd.DataFrame, team_abbr: str, day: date,
     """Build the current-team rotation and preserve every full-name OUT/GTD report row."""
     empty_cols = [
         "PLAYER_ID", "PLAYER_NAME", "TEAM_ABBREVIATION", "MIN", "PTS", "REB", "AST",
-        "FG3M", "TOV", "BLK", "USAGE_PROXY", "Status", "HAS_HISTORY", "Motivo",
+        "FG3M", "TOV", "BLK", "USAGE_PROXY", "GP_LAST10", "PLAY_RATE_LAST10",
+        "Status", "HAS_HISTORY", "Motivo",
     ]
     team_code = normalize_team_abbreviation(team_abbr)
     eligible, active_ids, team_history = current_team_player_history(player_rows, team_code, day)
@@ -554,19 +593,43 @@ def team_player_table(player_rows: pd.DataFrame, team_abbr: str, day: date,
         {str(pid): group for pid, group in team_history.sort_values("GAME_DATE").groupby("PLAYER_ID")}
         if not team_history.empty else {}
     )
+    if not team_history.empty and "GAME_ID" in team_history.columns:
+        recent_team_games = (
+            team_history[["GAME_ID", "GAME_DATE"]].drop_duplicates()
+            .sort_values(["GAME_DATE", "GAME_ID"]).tail(10)["GAME_ID"].astype(str).tolist()
+        )
+    else:
+        recent_team_games = []
+    team_game_count = max(1, len(recent_team_games))
     for player_id in active_ids:
         group = grouped_players.get(str(player_id))
         if group is None or group.empty:
             continue
-        recent = group.tail(10)
-        minutes = float(recent["MIN_NUM"].mean())
-        averages = {
-            stat: float(recent[stat].mean())
-            for stat in [
-                "PTS", "REB", "AST", "FG3M", "TOV", "BLK", "FGM", "FGA",
-                "FTA", "OREB", "DREB", "FTM",
-            ]
-        }
+        if recent_team_games and "GAME_ID" in group.columns:
+            recent = group.loc[group["GAME_ID"].astype(str).isin(recent_team_games)].copy()
+            gp_last10 = int(recent["GAME_ID"].astype(str).nunique())
+            minutes = float(recent["MIN_NUM"].sum() / team_game_count) if not recent.empty else 0.0
+            averages = {
+                stat: float(recent[stat].sum() / team_game_count) if not recent.empty else 0.0
+                for stat in [
+                    "PTS", "REB", "AST", "FG3M", "TOV", "BLK", "FGM", "FGA",
+                    "FTA", "OREB", "DREB", "FTM",
+                ]
+            }
+        else:
+            recent = group.tail(10)
+            gp_last10 = int(len(recent))
+            minutes = float(recent["MIN_NUM"].mean())
+            averages = {
+                stat: float(recent[stat].mean())
+                for stat in [
+                    "PTS", "REB", "AST", "FG3M", "TOV", "BLK", "FGM", "FGA",
+                    "FTA", "OREB", "DREB", "FTM",
+                ]
+            }
+        if recent.empty:
+            recent = group.tail(1)
+        play_rate = float(gp_last10 / team_game_count) if recent_team_games else 1.0
         player_name = str(recent.iloc[-1]["PLAYER_NAME"])
         reported_absent = normalize_player_name(player_name) in report_absence_names
         valid_stats = minutes >= 3.0 and has_valid_visible_player_stats({"MIN": minutes, **averages})
@@ -579,7 +642,8 @@ def team_player_table(player_rows: pd.DataFrame, team_abbr: str, day: date,
         out.append({
             "PLAYER_ID": str(player_id), "PLAYER_NAME": player_name,
             "TEAM_ABBREVIATION": team_code, "MIN": minutes, **averages,
-            "USAGE_PROXY": float(usage_proxy), "Status": "Activo",
+            "USAGE_PROXY": float(usage_proxy), "GP_LAST10": gp_last10,
+            "PLAY_RATE_LAST10": play_rate, "Status": "Activo",
             "HAS_HISTORY": True, "Motivo": "",
         })
 
@@ -751,6 +815,7 @@ def fit_weighted_ensemble(
     y_calibration: Optional[pd.Series] = None,
     fixed_weights: Optional[np.ndarray] = None,
     fixed_validation_mae: Optional[Dict[str, float]] = None,
+    sample_weight: Optional[np.ndarray] = None,
 ) -> WeightedEnsemble:
     """Entrena tres familias y aprende pesos solo con el bloque de calibración."""
     estimators = []
@@ -759,7 +824,13 @@ def fit_weighted_ensemble(
     validation_mae: Dict[str, float] = dict(fixed_validation_mae or {})
     for kind, label in ENSEMBLE_MODEL_SPECS:
         estimator = make_regression_pipeline(kind)
-        estimator.fit(x_train, y_train.astype(float))
+        fit_kwargs = {}
+        if sample_weight is not None:
+            weights_array = np.asarray(sample_weight, dtype=float).reshape(-1)
+            if len(weights_array) != len(x_train) or not np.isfinite(weights_array).all():
+                raise ValueError("Los pesos temporales no coinciden con las filas de entrenamiento.")
+            fit_kwargs["model__sample_weight"] = weights_array
+        estimator.fit(x_train, y_train.astype(float), **fit_kwargs)
         estimators.append(estimator)
         names.append(label)
         if fixed_weights is None:
@@ -1063,15 +1134,28 @@ def calculate_backtest(
     if pairs.empty:
         return pd.DataFrame(), 0
 
-    all_actual: Dict[str, List[float]] = {k: [] for k in ["margin", "total_pts", "team_pts", "REB", "AST", "FG3M", "TOV", "BLK"]}
-    all_pred: Dict[str, List[float]] = {k: [] for k in all_actual}
-    event_y: Dict[str, List[int]] = {k: [] for k in ["ml", "spread", "total_pts", "team_pts", "REB", "AST", "FG3M", "TOV", "BLK"]}
-    event_p: Dict[str, List[float]] = {k: [] for k in event_y}
+    stat_metrics = ["REB", "OREB", "DREB", "AST", "FG3M", "TOV", "BLK", "FTM", "FGM", "PF"]
+    all_actual: Dict[str, List[float]] = {
+        "margin": [], "total_pts": [], "team_pts": [],
+        **{stat: [] for stat in stat_metrics},
+    }
+    all_pred: Dict[str, List[float]] = {
+        "margin": [], "total_pts": [], "team_pts": [],
+        **{stat: [] for stat in stat_metrics},
+    }
+    event_y: Dict[str, List[int]] = {
+        key: [] for key in ["ml", "spread", "total_pts", "team_pts"]
+        + [f"stat_total_{stat}" for stat in stat_metrics]
+    }
+    event_p: Dict[str, List[float]] = {key: [] for key in event_y}
 
     for game_no, (_, game) in enumerate(pairs.iterrows()):
-        ph = {s: float(game[f"PRED_{s}_HOME"]) for s in TARGETS}
-        pa = {s: float(game[f"PRED_{s}_AWAY"]) for s in TARGETS}
-        sim = simulate_joint(ph, pa, bundle, overtime_pool, n=n_sims, seed=RANDOM_SEED + game_no * 17)
+        ph = {stat: float(game[f"PRED_{stat}_HOME"]) for stat in TARGETS}
+        pa = {stat: float(game[f"PRED_{stat}_AWAY"]) for stat in TARGETS}
+        sim = simulate_joint(
+            ph, pa, bundle, overtime_pool, n=n_sims,
+            seed=RANDOM_SEED + game_no * 17,
+        )
         actual_h_pts, actual_a_pts = float(game["PTS_HOME"]), float(game["PTS_AWAY"])
         actual_margin = actual_h_pts - actual_a_pts
         actual_total_pts = actual_h_pts + actual_a_pts
@@ -1081,46 +1165,75 @@ def calculate_backtest(
         p_ml = calibrate_probability(calibrators, "margin", p_ml_raw)
         y_ml = int(actual_margin > 0)
 
-        all_actual["margin"].append(actual_margin); all_pred["margin"].append(pred_margin)
-        all_actual["total_pts"].append(actual_total_pts); all_pred["total_pts"].append(pred_total_pts)
-        event_y["ml"].append(y_ml); event_p["ml"].append(p_ml)
-        event_y["spread"].append(y_ml); event_p["spread"].append(p_ml)
+        all_actual["margin"].append(actual_margin)
+        all_pred["margin"].append(pred_margin)
+        all_actual["total_pts"].append(actual_total_pts)
+        all_pred["total_pts"].append(pred_total_pts)
+        event_y["ml"].append(y_ml)
+        event_p["ml"].append(p_ml)
+        event_y["spread"].append(y_ml)
+        event_p["spread"].append(p_ml)
 
-        # Probabilidades de over/under evaluadas sobre la propia línea justa del modelo,
-        # no sobre una cuota de cierre (NBA.com no entrega cuotas históricas).
         p_over_total_raw = float(np.mean(sim["total_points"] > pred_total_pts))
         p_over_total = calibrate_probability(calibrators, "total_pts", p_over_total_raw)
-        event_y["total_pts"].append(int(actual_total_pts > pred_total_pts)); event_p["total_pts"].append(p_over_total)
+        event_y["total_pts"].append(int(actual_total_pts > pred_total_pts))
+        event_p["total_pts"].append(p_over_total)
 
-        team_actuals = [("HOME", game), ("AWAY", game)]
-        for side, _ in team_actuals:
+        for side in ("HOME", "AWAY"):
             actual_pts = float(game[f"PTS_{side}"])
             pred_pts = float(np.mean(sim[side.lower()]["PTS"]))
-            all_actual["team_pts"].append(actual_pts); all_pred["team_pts"].append(pred_pts)
+            all_actual["team_pts"].append(actual_pts)
+            all_pred["team_pts"].append(pred_pts)
             p_over_raw = float(np.mean(sim[side.lower()]["PTS"] > pred_pts))
             p_over = calibrate_probability(calibrators, "team_pts", p_over_raw)
-            event_y["team_pts"].append(int(actual_pts > pred_pts)); event_p["team_pts"].append(p_over)
+            event_y["team_pts"].append(int(actual_pts > pred_pts))
+            event_p["team_pts"].append(p_over)
 
-        for stat in ["REB", "AST", "FG3M", "TOV", "BLK"]:
+        for stat in stat_metrics:
             actual = float(game[f"{stat}_HOME"] + game[f"{stat}_AWAY"])
-            pred = float(np.mean(sim["total"][stat]))
-            all_actual[stat].append(actual); all_pred[stat].append(pred)
-            event_y[stat].append(int(actual > pred))
-            raw_over = float(np.mean(sim["total"][stat] > pred))
-            event_p[stat].append(calibrate_probability(calibrators, f"stat_total_{stat}", raw_over))
+            predicted = float(np.mean(sim["total"][stat]))
+            all_actual[stat].append(actual)
+            all_pred[stat].append(predicted)
+            raw_over = float(np.mean(sim["total"][stat] > predicted))
+            event_y[f"stat_total_{stat}"].append(int(actual > predicted))
+            event_p[f"stat_total_{stat}"].append(
+                calibrate_probability(calibrators, f"stat_total_{stat}", raw_over)
+            )
 
     records = []
-    for label, key in [("Moneyline", "margin"), ("Hándicap (línea 0)", "margin"), ("Total puntos", "total_pts"),
-                       ("Puntos por equipo", "team_pts"), ("Rebotes", "REB"), ("Asistencias", "AST"),
-                       ("Triples", "FG3M"), ("Pérdidas", "TOV"), ("Tapones", "BLK")]:
-        mae, rmse = _regression_metrics(all_actual[key], all_pred[key])
-        event_key = {"Moneyline": "ml", "Hándicap (línea 0)": "spread", "Total puntos": "total_pts",
-                     "Puntos por equipo": "team_pts", "Rebotes": "REB", "Asistencias": "AST",
-                     "Triples": "FG3M", "Pérdidas": "TOV", "Tapones": "BLK"}[label]
+    base_metrics = [
+        ("Moneyline", "margin", "ml"),
+        ("Hándicap (línea 0)", "margin", "spread"),
+        ("Total puntos", "total_pts", "total_pts"),
+        ("Puntos por equipo", "team_pts", "team_pts"),
+    ]
+    for label, actual_key, event_key in base_metrics:
+        mae, rmse = _regression_metrics(all_actual[actual_key], all_pred[actual_key])
         brier, ll = _probability_metrics(event_y[event_key], event_p[event_key])
-        records.append({"Mercado": label, "MAE": mae, "RMSE": rmse, "Brier": brier,
-                        "Log-Loss": ll, "Muestras": len(all_actual[key])})
+        records.append({
+            "Mercado": label, "MAE": mae, "RMSE": rmse,
+            "Brier": brier, "Log-Loss": ll, "Muestras": len(all_actual[actual_key]),
+        })
+    for stat in stat_metrics:
+        mae, rmse = _regression_metrics(all_actual[stat], all_pred[stat])
+        event_key = f"stat_total_{stat}"
+        brier, ll = _probability_metrics(event_y[event_key], event_p[event_key])
+        records.append({
+            "Mercado": STAT_LABELS.get(stat, stat), "MAE": mae, "RMSE": rmse,
+            "Brier": brier, "Log-Loss": ll, "Muestras": len(all_actual[stat]),
+        })
     return pd.DataFrame(records), len(pairs)
+
+def _recency_sample_weights(
+    game_dates: Sequence[Any], reference_day: date | pd.Timestamp,
+    half_life_days: float = 180.0, minimum_weight: float = 0.20,
+) -> np.ndarray:
+    dates = pd.to_datetime(pd.Series(game_dates), errors="coerce")
+    reference = pd.Timestamp(reference_day)
+    age_days = (reference - dates).dt.days.clip(lower=0).fillna(365.0).to_numpy(float)
+    weights = np.power(0.5, age_days / max(1.0, float(half_life_days)))
+    weights = np.maximum(weights, float(minimum_weight))
+    return weights / max(float(np.mean(weights)), 1e-9)
 
 
 def fit_engine(rows: pd.DataFrame, day: date) -> NBAEngine:
@@ -1145,11 +1258,13 @@ def fit_engine(rows: pd.DataFrame, day: date) -> NBAEngine:
     base_models: Dict[str, WeightedEnsemble] = {}
     x_train = train[FEATURES + CATEGORICAL_FEATURES]
     x_calibration = calibration[FEATURES + CATEGORICAL_FEATURES]
+    train_weights = _recency_sample_weights(train["GAME_DATE"], cut70)
     LOGGER.info("Split cronológico 70/10/20: train=%d, calibración=%d, test=%d", len(train), len(calibration), len(test))
     for stat in MODEL_TARGETS:
         target = f"REG_{stat}" if stat != "PACE" else "PACE"
         base_models[stat] = fit_weighted_ensemble(
-            x_train, train[target], x_calibration, calibration[target]
+            x_train, train[target], x_calibration, calibration[target],
+            sample_weight=train_weights,
         )
 
     cal_pred = _predict_split(base_models, calibration)
@@ -1169,11 +1284,13 @@ def fit_engine(rows: pd.DataFrame, day: date) -> NBAEngine:
     # Modelo de producción reentrenado con toda la información previa a la fecha analizada.
     production_models: Dict[str, WeightedEnsemble] = {}
     x_all = data[FEATURES + CATEGORICAL_FEATURES]
+    production_weights = _recency_sample_weights(data["GAME_DATE"], day)
     for stat in MODEL_TARGETS:
         target = f"REG_{stat}" if stat != "PACE" else "PACE"
         production_models[stat] = fit_weighted_ensemble(
             x_all, data[target], fixed_weights=base_models[stat].weights,
             fixed_validation_mae=base_models[stat].validation_mae,
+            sample_weight=production_weights,
         )
 
     return NBAEngine(
@@ -1337,6 +1454,31 @@ def predict_match(
     sims = simulate_joint(pred_home, pred_away, engine.residuals, engine.overtime_pool,
                           n=n_simulations, seed=seed, injury_home=injury_home, injury_away=injury_away)
     raw_win = float(np.mean(sims["margin"] > 0))
+    def context_number(row: pd.Series, key: str) -> Optional[float]:
+        value = pd.to_numeric(pd.Series([row.get(key, np.nan)]), errors="coerce").iloc[0]
+        return float(value) if pd.notna(value) and np.isfinite(value) else None
+    context_summary = {
+        "expected_pace": float(np.nanmean([
+            x.iloc[0].get("OWN_PACE_L10", np.nan),
+            x.iloc[1].get("OWN_PACE_L10", np.nan),
+        ])),
+        "home": {
+            key: context_number(x.iloc[0], key) for key in [
+                "REST_DAYS", "GAMES_LAST_7", "GAMES_LAST_14",
+                "OWN_AST_RATE_L10", "OWN_OREB_RATE_L10", "OWN_DREB_RATE_L10",
+                "OWN_TOV_RATE_L10", "OWN_EFG_PCT_L10", "OWN_TS_PCT_PROXY_L10",
+                "OWN_ROTATION_SIZE_10_L10", "OWN_TOP5_MIN_SHARE_L10",
+            ]
+        },
+        "away": {
+            key: context_number(x.iloc[1], key) for key in [
+                "REST_DAYS", "GAMES_LAST_7", "GAMES_LAST_14",
+                "OWN_AST_RATE_L10", "OWN_OREB_RATE_L10", "OWN_DREB_RATE_L10",
+                "OWN_TOV_RATE_L10", "OWN_EFG_PCT_L10", "OWN_TS_PCT_PROXY_L10",
+                "OWN_ROTATION_SIZE_10_L10", "OWN_TOP5_MIN_SHARE_L10",
+            ]
+        },
+    }
     home_means = {s: float(np.mean(sims["home"][s])) for s in sims["home"]}
     away_means = {s: float(np.mean(sims["away"][s])) for s in sims["away"]}
     # El marcador mostrado se reconstruye de los promedios del boxscore visible:
@@ -1367,6 +1509,7 @@ def predict_match(
         "ot_probability": float(sims["regulation_tie_probability"]),
         "simulations": sims,
         "simulation_summary": sim_summary,
+        "context_summary": context_summary,
         "model_weights": model_weights,
         "model_validation_mae": model_validation_mae,
         "probability_calibrators": engine.calibrator,
@@ -1633,14 +1776,14 @@ def _load_day_data(day: date, force: bool = False) -> Tuple[pd.DataFrame, pd.Dat
         cached_injury_report.clear()
         cached_engine.clear()
     raw = cached_team_history(day.isoformat(), force=force)
-    rows = build_team_game_rows(raw)
     try:
         players_raw = cached_player_history(day.isoformat(), force=force)
         players = prepare_player_history(players_raw)
     except Exception as player_error:
         LOGGER.warning("Player logs no disponibles: %s", player_error)
-        players = pd.DataFrame(columns=["PLAYER_ID", "PLAYER_NAME", "TEAM_ABBREVIATION", "GAME_DATE", "MIN_NUM",
+        players = pd.DataFrame(columns=["GAME_ID", "PLAYER_ID", "PLAYER_NAME", "TEAM_ABBREVIATION", "GAME_DATE", "MIN_NUM",
                                         "PTS", "REB", "AST", "FG3M", "TOV", "BLK", "FGM", "FGA", "FTA", "OREB", "DREB", "FTM"])
+    rows = build_team_game_rows(raw, players)
     try:
         schedule = cached_schedule(day.isoformat(), force=force)
     except Exception as schedule_error:
@@ -2044,38 +2187,58 @@ if data_ready:
                                             "P(OT) (%)": st.column_config.NumberColumn(format="%.1f%%")})
             st.caption("Los favoritos son candidatos del modelo, no picks +EV aprobados. Sin la cuota y línea reales de tu casa no se puede demostrar valor esperado.")
 
-            st.subheader("Top Picks de puntos · Más / Menos")
-            point_pick_rows = []
+            st.subheader("Top Picks de estadísticas · Más / Menos")
+            stat_pick_rows = []
             for p in predictions:
                 market_specs = [
-                    ("Total del partido", "total", p["simulations"]["total_points"], p["total_prediction"]["PTS"], "total_pts"),
-                    (f"Puntos de {p['home_name']} (local)", "home", p["simulations"]["home"]["PTS"], p["home_prediction"]["PTS"], "team_pts"),
-                    (f"Puntos de {p['away_name']} (visitante)", "away", p["simulations"]["away"]["PTS"], p["away_prediction"]["PTS"], "team_pts"),
+                    ("Puntos totales", "total", p["simulations"]["total_points"], p["total_prediction"]["PTS"], "total_pts", "PTS"),
+                    (f"Puntos · {p['home_name']}", "home", p["simulations"]["home"]["PTS"], p["home_prediction"]["PTS"], "team_pts", "PTS"),
+                    (f"Puntos · {p['away_name']}", "away", p["simulations"]["away"]["PTS"], p["away_prediction"]["PTS"], "team_pts", "PTS"),
                 ]
-                for market_name, scope, values, projected_mean, calibration_key in market_specs:
+                for stat in ["REB", "OREB", "DREB", "AST", "FG3M", "TOV", "BLK", "FTM", "FGM", "PF"]:
+                    market_specs.extend([
+                        (f"{STAT_LABELS.get(stat, stat)} · ambos equipos", "total",
+                         p["simulations"]["total"][stat], p["total_prediction"][stat],
+                         f"stat_total_{stat}", stat),
+                        (f"{STAT_LABELS.get(stat, stat)} · {p['home_name']}", "home",
+                         p["simulations"]["home"][stat], p["home_prediction"][stat],
+                         f"stat_team_{stat}", stat),
+                        (f"{STAT_LABELS.get(stat, stat)} · {p['away_name']}", "away",
+                         p["simulations"]["away"][stat], p["away_prediction"][stat],
+                         f"stat_team_{stat}", stat),
+                    ])
+                for market_name, scope, values, projected_mean, calibration_key, stat in market_specs:
                     try:
                         recommendation = best_over_under_pick(
                             values, float(projected_mean),
                             p.get("probability_calibrators", {}), calibration_key,
                         )
                     except Exception as pick_error:
-                        LOGGER.warning("No se pudo generar pick de puntos para %s: %s", market_name, pick_error)
+                        LOGGER.warning("No se pudo generar Más/Menos para %s: %s", market_name, pick_error)
                         continue
                     probability = float(recommendation["p_win"])
-                    point_pick_rows.append({
+                    calibrated = calibration_key in p.get("probability_calibrators", {})
+                    status = (
+                        "Candidato · falta línea/cuota"
+                        if calibrated and probability >= 0.58
+                        else "Sin ventaja clara" if calibrated
+                        else "Exploratorio · sin calibrador"
+                    )
+                    stat_pick_rows.append({
                         "Partido": f"{p['home_name']} vs. {p['away_name']}",
                         "Mercado": market_name,
                         "Selección": recommendation["label"],
                         "Línea modelo (.5)": float(recommendation["line"]),
                         "Probabilidad estimada (%)": probability * 100.0,
-                        "Estado": "Candidato" if probability >= 0.58 else "Sin ventaja clara",
+                        "Calibración": "Validada" if calibrated else "No disponible",
+                        "Estado": status,
                     })
-            if point_pick_rows:
-                point_picks = pd.DataFrame(point_pick_rows).sort_values(
+            if stat_pick_rows:
+                stat_picks = pd.DataFrame(stat_pick_rows).sort_values(
                     "Probabilidad estimada (%)", ascending=False
                 )
                 st.dataframe(
-                    point_picks, hide_index=True, use_container_width=True,
+                    stat_picks.head(45), hide_index=True, use_container_width=True,
                     column_config={
                         "Línea modelo (.5)": st.column_config.NumberColumn(format="%.1f"),
                         "Probabilidad estimada (%)": st.column_config.NumberColumn(format="%.1f%%"),
@@ -2084,10 +2247,11 @@ if data_ready:
             else:
                 st.info("No se pudieron calcular selecciones Más/Menos con las simulaciones disponibles.")
             st.caption(
-                "Para cada mercado se elige Más o Menos según la mayor probabilidad calibrada en la línea de medio punto más cercana por debajo de la proyección media. "
-                "La línea es una referencia propia del modelo, no la línea de GanamosVIP/Azar247. "
-                "Al ingresar la línea real de tu casa en la Calculadora +EV, la probabilidad se vuelve a calcular para esa línea concreta. "
-                "Un porcentaje alto no garantiza acierto ni demuestra valor sin considerar la cuota."
+                "El análisis ahora genera candidatos para puntos, rebotes, rebotes ofensivos/defensivos, asistencias, "
+                "triples, pérdidas, tapones, tiros libres, tiros de campo y faltas. Las líneas son referencias del modelo, "
+                "no líneas de GanamosVIP/Azar247. Un candidato solo se marca como tal cuando existe calibrador para ese mercado "
+                "y la probabilidad estimada alcanza el umbral interno; para demostrar valor hay que introducir la línea y cuota reales "
+                "en la Calculadora +EV."
             )
 
             st.subheader("Proyecciones por partido")
@@ -2128,6 +2292,70 @@ if data_ready:
                                       "Visitante": away_value,
                                       "Total": displayed_total_from_sides(local_value, away_value, 1)})
                     st.dataframe(pd.DataFrame(stats).round(1), hide_index=True, use_container_width=True)
+                    context = p.get("context_summary", {})
+                    context_rows = []
+                    context_labels = [
+                        ("REST_DAYS", "Días de descanso", "number"),
+                        ("GAMES_LAST_7", "Partidos en últimos 7 días", "number"),
+                        ("GAMES_LAST_14", "Partidos en últimos 14 días", "number"),
+                        ("OWN_AST_RATE_L10", "Asistencias / tiros anotados", "percent"),
+                        ("OWN_OREB_RATE_L10", "Rebote ofensivo / fallos propios", "percent"),
+                        ("OWN_DREB_RATE_L10", "Rebote defensivo / fallos rivales", "percent"),
+                        ("OWN_TOV_RATE_L10", "Pérdidas / posesiones", "percent"),
+                        ("OWN_EFG_PCT_L10", "Efectividad de tiro (eFG%)", "percent"),
+                        ("OWN_TS_PCT_PROXY_L10", "Eficiencia de tiro (TS% proxy)", "percent"),
+                        ("OWN_ROTATION_SIZE_10_L10", "Jugadores con 10+ min (promedio)", "decimal"),
+                        ("OWN_TOP5_MIN_SHARE_L10", "Minutos concentrados en top 5", "percent"),
+                    ]
+                    for side_key, side_name in [("home", p["home_name"]), ("away", p["away_name"])]:
+                        side_context = context.get(side_key, {})
+                        for key, label, value_type in context_labels:
+                            value = side_context.get(key)
+                            if value is None:
+                                display = "No disponible"
+                            elif value_type == "percent":
+                                display = f"{float(value):.1%}"
+                            elif value_type == "decimal":
+                                display = f"{float(value):.1f}"
+                            else:
+                                display = f"{float(value):.0f}"
+                            context_rows.append({"Equipo": side_name, "Indicador": label, "Valor": display})
+                    with st.expander("Análisis contextual · oportunidades, eficiencia, descanso y rotación"):
+                        st.caption(
+                            f"Ritmo reciente estimado del cruce: {float(context.get('expected_pace', np.nan)):.1f} posesiones. "
+                            "Las tasas de rebote son proxies de boxscore, no datos de tracking ni rebotes disputados oficiales. "
+                            "Las variables de rotación solo aparecen cuando los totales individuales pasan el control de cobertura."
+                        )
+                        st.dataframe(pd.DataFrame(context_rows), hide_index=True, use_container_width=True)
+                        summary_context = p.get("simulation_summary", {})
+                        flow_cols = st.columns(3)
+                        flow_cols[0].metric("Partido cerrado · margen ≤5", f"{summary_context.get('close_game_5', 0):.1%}")
+                        flow_cols[1].metric("Local gana por 15+", f"{summary_context.get('home_blowout_15', 0):.1%}")
+                        flow_cols[2].metric("Visitante gana por 15+", f"{summary_context.get('away_blowout_15', 0):.1%}")
+                    distribution_rows = []
+                    for stat in ["REB", "OREB", "DREB", "AST", "FG3M", "TOV", "BLK", "FTM", "FGM", "PF"]:
+                        for scope_key, scope_label in [
+                            ("home", p["home_name"]), ("away", p["away_name"]), ("total", "Ambos equipos")
+                        ]:
+                            values = np.asarray(p["simulations"][scope_key][stat], dtype=float)
+                            distribution_rows.append({
+                                "Estadística": STAT_LABELS.get(stat, stat),
+                                "Equipo": scope_label,
+                                "P10": float(np.quantile(values, 0.10)),
+                                "P50": float(np.quantile(values, 0.50)),
+                                "P90": float(np.quantile(values, 0.90)),
+                            })
+                    with st.expander("Rangos simulados · P10 / P50 / P90 para cada estadística"):
+                        st.caption("Los rangos reflejan la distribución de escenarios simulados; no son intervalos de certeza.")
+                        st.dataframe(
+                            pd.DataFrame(distribution_rows).round(1), hide_index=True,
+                            use_container_width=True,
+                            column_config={
+                                "P10": st.column_config.NumberColumn(format="%.1f"),
+                                "P50": st.column_config.NumberColumn(format="%.1f"),
+                                "P90": st.column_config.NumberColumn(format="%.1f"),
+                            },
+                        )
                     m1, m2, m3, m4 = st.columns(4)
                     m1.metric("Puntos proyectados", f"{p['home_prediction']['PTS']:.1f} – {p['away_prediction']['PTS']:.1f}")
                     m2.metric("Total", f"{p['total_prediction']['PTS']:.1f}")
