@@ -493,7 +493,7 @@ def build_team_game_rows(raw: pd.DataFrame, player_rows: Optional[pd.DataFrame] 
     return df.sort_values(["GAME_DATE", "GAME_ID", "IS_HOME"], ascending=[True, True, False]).reset_index(drop=True)
 
 
-def team_snapshot(rows: pd.DataFrame, team_abbr: str, day: date) -> Dict[str, float]:
+def team_snapshot(rows: pd.DataFrame, team_abbr: str, day: date, is_home: int) -> Dict[str, float]:
     hist = rows.loc[(rows["TEAM_ABBREVIATION"] == team_abbr) & (rows["GAME_DATE"].dt.date < day)].sort_values(
         ["GAME_DATE", "GAME_ID"]
     )
@@ -541,8 +541,8 @@ def team_snapshot(rows: pd.DataFrame, team_abbr: str, day: date) -> Dict[str, fl
 
 
 def build_future_features(home: dict, away: dict, rows: pd.DataFrame, day: date) -> pd.DataFrame:
-    hs = team_snapshot(rows, home["abbreviation"], day)
-    aws = team_snapshot(rows, away["abbreviation"], day)
+    hs = team_snapshot(rows, home["abbreviation"], day, is_home=1)
+    aws = team_snapshot(rows, away["abbreviation"], day, is_home=0)
     home_row: Dict[str, Any] = {"TEAM_ABBREVIATION": home["abbreviation"], "OPP_ABBREV": away["abbreviation"], "IS_HOME": 1}
     home_row.update(hs)
     home_row.update({f"OPP_{k}": v for k, v in aws.items()})
