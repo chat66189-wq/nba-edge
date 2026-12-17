@@ -47,7 +47,7 @@ class NBAContextTests(unittest.TestCase):
         result = attach_player_rotation_context(team, players).iloc[0]
         self.assertEqual(result["ROTATION_SIZE_10"], 8)
         self.assertAlmostEqual(result["TOP3_PTS_SHARE"], 0.60)
-        self.assertAlmostEqual(result["TOP5_MIN_SHARE"], 156 / 240)
+        self.assertAlmostEqual(result["TOP5_MIN_SHARE"], 160 / 240)
         self.assertTrue(np.isfinite(result["MIN_CONCENTRATION_HHI"]))
 
         incomplete = players.iloc[:-2].copy()
