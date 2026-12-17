@@ -105,6 +105,8 @@ class NBAContextTests(unittest.TestCase):
             "PACE": [98.0, 96.0, 100.0, 97.0, 101.0, 99.0],
         })
         result = add_venue_rolling_features(rows, windows=(2,))
+        self.assertIn("OWN_PTS_VENUE_L2", result.columns)
+        self.assertNotIn("OWN_PTS_VENUE_L", result.columns)
         # Third game is the team's second home game; only game 1 is available,
         # so a two-game venue trend is deliberately withheld.
         self.assertTrue(np.isnan(result.loc[2, "OWN_PTS_VENUE_L2"]))
