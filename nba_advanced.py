@@ -283,4 +283,7 @@ def simulation_summary(simulation: Mapping[str, Any]) -> dict[str, float]:
         "away_pts_p10": float(np.quantile(away, 0.10)),
         "away_pts_p50": float(np.quantile(away, 0.50)),
         "away_pts_p90": float(np.quantile(away, 0.90)),
+        "close_game_5": float(np.mean(np.abs(margin) <= 5.0)),
+        "home_blowout_15": float(np.mean(margin >= 15.0)),
+        "away_blowout_15": float(np.mean(margin <= -15.0)),
     }
