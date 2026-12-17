@@ -498,7 +498,7 @@ def build_team_game_rows(raw: pd.DataFrame, player_rows: Optional[pd.DataFrame] 
     return df.sort_values(["GAME_DATE", "GAME_ID", "IS_HOME"], ascending=[True, True, False]).reset_index(drop=True)
 
 
-def team_snapshot(rows: pd.DataFrame, team_abbr: str, day: date, is_home: int) -> Dict[str, float]:
+def team_snapshot(rows: pd.DataFrame, team_abbr: str, day: date) -> Dict[str, float]:
     hist = rows.loc[(rows["TEAM_ABBREVIATION"] == team_abbr) & (rows["GAME_DATE"].dt.date < day)].sort_values(
         ["GAME_DATE", "GAME_ID"]
     )
@@ -522,24 +522,17 @@ def team_snapshot(rows: pd.DataFrame, team_abbr: str, day: date, is_home: int) -
             snap[f"OWN_{stat}_SD_L{window}"] = (
                 float(values.std(ddof=0)) if len(values) >= 3 else np.nan
             )
-    venue = "HOME" if int(is_home) == 1 else "AWAY"
-    venue_hist = hist.loc[pd.to_numeric(hist["IS_HOME"], errors="coerce").eq(int(is_home))]
-    for window in ROLLING_WINDOWS:
-        venue_recent = venue_hist.tail(window)
-        for stat in VENUE_STATS:
-            source = "PACE" if stat == "PACE" else f"REG_{stat}"
-            values = pd.to_numeric(venue_recent[source], errors="coerce").dropna()
-            snap[f"OWN_{stat}_{venue}_L{window}"] = float(values.mean()) if len(values) >= 2 else np.nan
-            if stat != "PACE":
-                allowed = pd.to_numeric(venue_recent[f"OPP_REG_{stat}"], errors="coerce").dropna()
-                snap[f"ALLOW_{stat}_{venue}_L{window}"] = float(allowed.mean()) if len(allowed) >= 2 else np.nan
-    # Las columnas de la sede opuesta no son aplicables a este partido futuro.
-    other_venue = "AWAY" if venue == "HOME" else "HOME"
-    for window in ROLLING_WINDOWS:
-        for stat in VENUE_STATS:
-            snap[f"OWN_{stat}_{other_venue}_L{window}"] = np.nan
-            if stat != "PACE":
-                snap[f"ALLOW_{stat}_{other_venue}_L{window}"] = np.nan
+    for venue, venue_home in (("HOME", 1), ("AWAY", 0)):
+        venue_hist = hist.loc[pd.to_numeric(hist["IS_HOME"], errors="coerce").eq(venue_home)]
+        for window in ROLLING_WINDOWS:
+            venue_recent = venue_hist.tail(window)
+            for stat in VENUE_STATS:
+                source = "PACE" if stat == "PACE" else f"REG_{stat}"
+                values = pd.to_numeric(venue_recent[source], errors="coerce").dropna()
+                snap[f"OWN_{stat}_{venue}_L{window}"] = float(values.mean()) if len(values) >= 2 else np.nan
+                if stat != "PACE":
+                    allowed = pd.to_numeric(venue_recent[f"OPP_REG_{stat}"], errors="coerce").dropna()
+                    snap[f"ALLOW_{stat}_{venue}_L{window}"] = float(allowed.mean()) if len(allowed) >= 2 else np.nan
     for stat in TREND_STATS:
         short = pd.to_numeric(hist.tail(5)[f"REG_{stat}"], errors="coerce").mean()
         long = pd.to_numeric(hist.tail(15)[f"REG_{stat}"], errors="coerce").mean()
@@ -554,8 +547,8 @@ def team_snapshot(rows: pd.DataFrame, team_abbr: str, day: date, is_home: int) -
 
 
 def build_future_features(home: dict, away: dict, rows: pd.DataFrame, day: date) -> pd.DataFrame:
-    hs = team_snapshot(rows, home["abbreviation"], day, is_home=1)
-    aws = team_snapshot(rows, away["abbreviation"], day, is_home=0)
+    hs = team_snapshot(rows, home["abbreviation"], day)
+    aws = team_snapshot(rows, away["abbreviation"], day)
     home_row: Dict[str, Any] = {"TEAM_ABBREVIATION": home["abbreviation"], "OPP_ABBREV": away["abbreviation"], "IS_HOME": 1}
     home_row.update(hs)
     home_row.update({f"OPP_{k}": v for k, v in aws.items()})
