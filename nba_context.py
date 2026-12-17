@@ -160,7 +160,7 @@ def add_advanced_rolling_features(
             out[stat] = np.nan
         for window in windows:
             out[f"OWN_{stat}_L{window}"] = groups[stat].transform(
-                lambda series, w=window: series.shift(1).rolling(w, min_periods=2).mean()
+                lambda series, w=window: series.shift(1).rolling(w, min_periods=1).mean()
             )
 
     for stat in VARIABILITY_STATS:
