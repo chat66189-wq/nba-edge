@@ -388,14 +388,9 @@ def feature_columns() -> List[str]:
         for stat in VARIABILITY_STATS:
             cols.extend([f"OWN_{stat}_SD_L{window}", f"OPP_OWN_{stat}_SD_L{window}"])
         for stat in VENUE_STATS:
-            cols.append(f"OWN_{stat}_HOME_L{window}")
-            cols.append(f"OWN_{stat}_AWAY_L{window}")
+            cols.extend([f"OWN_{stat}_VENUE_L{window}", f"OPP_OWN_{stat}_VENUE_L{window}"])
             if stat != "PACE":
-                for venue in ("HOME", "AWAY"):
-                    cols.append(f"ALLOW_{stat}_{venue}_L{window}")
-                    cols.append(f"OPP_ALLOW_{stat}_{venue}_L{window}")
-            for venue in ("HOME", "AWAY"):
-                cols.append(f"OPP_OWN_{stat}_{venue}_L{window}")
+                cols.extend([f"ALLOW_{stat}_VENUE_L{window}", f"OPP_ALLOW_{stat}_VENUE_L{window}"])
     for stat in TREND_STATS:
         cols.extend([f"OWN_{stat}_TREND_5_15", f"OPP_OWN_{stat}_TREND_5_15"])
     return list(dict.fromkeys(cols))
@@ -522,17 +517,16 @@ def team_snapshot(rows: pd.DataFrame, team_abbr: str, day: date) -> Dict[str, fl
             snap[f"OWN_{stat}_SD_L{window}"] = (
                 float(values.std(ddof=0)) if len(values) >= 3 else np.nan
             )
-    for venue, venue_home in (("HOME", 1), ("AWAY", 0)):
-        venue_hist = hist.loc[pd.to_numeric(hist["IS_HOME"], errors="coerce").eq(venue_home)]
-        for window in ROLLING_WINDOWS:
-            venue_recent = venue_hist.tail(window)
-            for stat in VENUE_STATS:
-                source = "PACE" if stat == "PACE" else f"REG_{stat}"
-                values = pd.to_numeric(venue_recent[source], errors="coerce").dropna()
-                snap[f"OWN_{stat}_{venue}_L{window}"] = float(values.mean()) if len(values) >= 2 else np.nan
-                if stat != "PACE":
-                    allowed = pd.to_numeric(venue_recent[f"OPP_REG_{stat}"], errors="coerce").dropna()
-                    snap[f"ALLOW_{stat}_{venue}_L{window}"] = float(allowed.mean()) if len(allowed) >= 2 else np.nan
+    venue_hist = hist.loc[pd.to_numeric(hist["IS_HOME"], errors="coerce").eq(int(is_home))]
+    for window in ROLLING_WINDOWS:
+        venue_recent = venue_hist.tail(window)
+        for stat in VENUE_STATS:
+            source = "PACE" if stat == "PACE" else f"REG_{stat}"
+            values = pd.to_numeric(venue_recent[source], errors="coerce").dropna()
+            snap[f"OWN_{stat}_VENUE_L{window}"] = float(values.mean()) if len(values) >= 2 else np.nan
+            if stat != "PACE":
+                allowed = pd.to_numeric(venue_recent[f"OPP_REG_{stat}"], errors="coerce").dropna()
+                snap[f"ALLOW_{stat}_VENUE_L{window}"] = float(allowed.mean()) if len(allowed) >= 2 else np.nan
     for stat in TREND_STATS:
         short = pd.to_numeric(hist.tail(5)[f"REG_{stat}"], errors="coerce").mean()
         long = pd.to_numeric(hist.tail(15)[f"REG_{stat}"], errors="coerce").mean()
