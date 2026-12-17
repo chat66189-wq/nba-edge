@@ -7,6 +7,7 @@ from nba_context import (
     add_boxscore_context_features,
     attach_player_rotation_context,
     add_advanced_rolling_features,
+    add_venue_rolling_features,
 )
 
 
@@ -77,6 +78,42 @@ class NBAContextTests(unittest.TestCase):
         self.assertAlmostEqual(result.loc[2, "OWN_AST_RATE_L2"], 0.45)
         self.assertEqual(result.loc[3, "GAMES_LAST_7"], 2)
         self.assertTrue(np.isnan(result.loc[0, "OWN_PTS_SD_L2"]))
+
+
+    def test_venue_features_use_only_prior_games_at_same_venue(self):
+        rows = pd.DataFrame({
+            "GAME_ID": ["1", "2", "3", "4", "5"],
+            "GAME_DATE": pd.to_datetime([
+                "2026-10-01", "2026-10-03", "2026-10-06", "2026-10-08", "2026-10-10"
+            ]),
+            "TEAM_ABBREVIATION": ["BOS"] * 5,
+            "IS_HOME": [1, 0, 1, 0, 1],
+            "REG_PTS": [100.0, 90.0, 110.0, 95.0, 120.0],
+            "OPP_REG_PTS": [98.0, 105.0, 100.0, 108.0, 103.0],
+            "REG_REB": [40.0, 35.0, 44.0, 37.0, 46.0],
+            "OPP_REG_REB": [38.0, 42.0, 39.0, 45.0, 41.0],
+            "REG_AST": [20.0, 18.0, 22.0, 17.0, 24.0],
+            "OPP_REG_AST": [19.0, 25.0, 20.0, 26.0, 21.0],
+            "REG_FG3M": [10.0, 9.0, 11.0, 8.0, 12.0],
+            "OPP_REG_FG3M": [9.0, 12.0, 10.0, 13.0, 11.0],
+            "REG_TOV": [12.0, 14.0, 11.0, 15.0, 10.0],
+            "OPP_REG_TOV": [13.0, 11.0, 12.0, 10.0, 14.0],
+            "REG_FGA": [85.0, 80.0, 88.0, 82.0, 90.0],
+            "OPP_REG_FGA": [83.0, 86.0, 84.0, 88.0, 85.0],
+            "REG_FTA": [20.0, 18.0, 22.0, 17.0, 23.0],
+            "OPP_REG_FTA": [19.0, 21.0, 20.0, 22.0, 20.0],
+            "PACE": [98.0, 96.0, 100.0, 97.0, 101.0],
+        })
+        result = add_venue_rolling_features(rows, windows=(2,))
+        # Third game is the team's second home game; only game 1 is available,
+        # so a two-game venue trend is deliberately withheld.
+        self.assertTrue(np.isnan(result.loc[2, "OWN_PTS_HOME_L2"]))
+        # Fifth game is the third home game; prior home games 1 and 3 average 105.
+        self.assertAlmostEqual(result.loc[4, "OWN_PTS_HOME_L2"], 105.0)
+        self.assertAlmostEqual(result.loc[4, "ALLOW_REB_HOME_L2"], 38.5)
+        # Away features must not leak into the home-only series.
+        self.assertTrue(np.isnan(result.loc[4, "OWN_PTS_AWAY_L2"]))
+
 
 
 if __name__ == "__main__":
