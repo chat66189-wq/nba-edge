@@ -2347,30 +2347,57 @@ if data_ready:
                         flow_cols[0].metric("Partido cerrado · margen ≤5", f"{summary_context.get('close_game_5', 0):.1%}")
                         flow_cols[1].metric("Local gana por 15+", f"{summary_context.get('home_blowout_15', 0):.1%}")
                         flow_cols[2].metric("Visitante gana por 15+", f"{summary_context.get('away_blowout_15', 0):.1%}")
-                    distribution_rows = []
-                    for stat in ["REB", "OREB", "DREB", "AST", "FG3M", "TOV", "BLK", "FTM", "FGM", "PF"]:
-                        for scope_key, scope_label in [
-                            ("home", p["home_name"]), ("away", p["away_name"]), ("total", "Ambos equipos")
-                        ]:
+                    # Líneas alternativas de Más/Menos derivadas de los escenarios conjuntos.
+                    # Cada probabilidad es la frecuencia empírica de simulación para esa línea.
+                    stats_for_lines = ["PTS", "REB", "OREB", "DREB", "AST", "FG3M", "FG2M", "FGM", "FTM", "TOV", "BLK", "PF"]
+                    scope_specs = [
+                        ("total", "Ambos equipos"),
+                        ("home", p["home_name"]),
+                        ("away", p["away_name"]),
+                    ]
+                    line_tables = {}
+                    for stat in stats_for_lines:
+                        rows_for_stat = []
+                        for scope_key, scope_label in scope_specs:
+                            if stat not in p["simulations"].get(scope_key, {}):
+                                continue
                             values = np.asarray(p["simulations"][scope_key][stat], dtype=float)
-                            distribution_rows.append({
-                                "Estadística": STAT_LABELS.get(stat, stat),
-                                "Equipo": scope_label,
-                                "P10": float(np.quantile(values, 0.10)),
-                                "P50": float(np.quantile(values, 0.50)),
-                                "P90": float(np.quantile(values, 0.90)),
-                            })
-                    with st.expander("Rangos simulados · P10 / P50 / P90 para cada estadística"):
-                        st.caption("Los rangos reflejan la distribución de escenarios simulados; no son intervalos de certeza.")
-                        st.dataframe(
-                            pd.DataFrame(distribution_rows).round(1), hide_index=True,
-                            use_container_width=True,
-                            column_config={
-                                "P10": st.column_config.NumberColumn(format="%.1f"),
-                                "P50": st.column_config.NumberColumn(format="%.1f"),
-                                "P90": st.column_config.NumberColumn(format="%.1f"),
-                            },
+                            values = values[np.isfinite(values)]
+                            if values.size == 0:
+                                continue
+                            # Nueve líneas distribuidas por el rango central de la simulación.
+                            quantiles = np.quantile(values, np.linspace(0.10, 0.90, 9))
+                            lines = sorted(set(float(np.floor(q) + 0.5) for q in quantiles))
+                            for market_line in lines:
+                                p_over = float(np.mean(values > market_line))
+                                p_under = float(np.mean(values < market_line))
+                                rows_for_stat.append({
+                                    "Equipo": scope_label,
+                                    "Línea": market_line,
+                                    "Más (%)": p_over * 100.0,
+                                    "Menos (%)": p_under * 100.0,
+                                })
+                        line_tables[stat] = rows_for_stat
+                    with st.expander("Probabilidades de Más/Menos · todas las estadísticas", expanded=True):
+                        st.caption(
+                            "Cada línea muestra qué porcentaje de las simulaciones queda por encima o por debajo. "
+                            "Son probabilidades empíricas del modelo, no garantías ni porcentajes de una casa de apuestas. "
+                            "Las líneas terminan en .5 para evitar empates (push)."
                         )
+                        for stat in stats_for_lines:
+                            rows_for_stat = line_tables.get(stat, [])
+                            if not rows_for_stat:
+                                continue
+                            with st.expander(STAT_LABELS.get(stat, stat)):
+                                st.dataframe(
+                                    pd.DataFrame(rows_for_stat).round(1),
+                                    hide_index=True, use_container_width=True,
+                                    column_config={
+                                        "Línea": st.column_config.NumberColumn(format="%.1f"),
+                                        "Más (%)": st.column_config.NumberColumn(format="%.1f%%"),
+                                        "Menos (%)": st.column_config.NumberColumn(format="%.1f%%"),
+                                    },
+                                )
                     m1, m2, m3, m4 = st.columns(4)
                     m1.metric("Puntos proyectados", f"{p['home_prediction']['PTS']:.1f} – {p['away_prediction']['PTS']:.1f}")
                     m2.metric("Total", f"{p['total_prediction']['PTS']:.1f}")
