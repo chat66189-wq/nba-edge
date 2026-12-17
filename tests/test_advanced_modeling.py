@@ -151,6 +151,9 @@ class AdvancedModelingTests(unittest.TestCase):
         self.assertLess(summary["margin_p50"], summary["margin_p90"])
         self.assertLess(summary["total_p10"], summary["total_p90"])
         self.assertGreater(summary["home_win_mcse"], 0)
+        self.assertGreaterEqual(summary["close_game_5"], 0.0)
+        self.assertGreaterEqual(summary["home_blowout_15"], 0.0)
+        self.assertGreaterEqual(summary["away_blowout_15"], 0.0)
 
 
 if __name__ == "__main__":
