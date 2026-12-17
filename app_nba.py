@@ -2365,9 +2365,15 @@ if data_ready:
                             values = values[np.isfinite(values)]
                             if values.size == 0:
                                 continue
-                            # Nueve líneas distribuidas por el rango central de la simulación.
-                            quantiles = np.quantile(values, np.linspace(0.10, 0.90, 9))
-                            lines = sorted(set(float(np.floor(q) + 0.5) for q in quantiles))
+                            # Todas las líneas .5 consecutivas entre P10 y P90, sin saltos.
+                            q10, q90 = np.quantile(values, [0.10, 0.90])
+                            first_line = float(np.floor(q10) + 0.5)
+                            last_line = float(np.ceil(q90) - 0.5)
+                            if last_line < first_line:
+                                last_line = first_line
+                            lines = [round(float(x), 1) for x in np.arange(
+                                first_line, last_line + 0.01, 1.0
+                            )]
                             for market_line in lines:
                                 p_over = float(np.mean(values > market_line))
                                 p_under = float(np.mean(values < market_line))
