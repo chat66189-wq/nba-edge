@@ -213,9 +213,10 @@ def add_venue_rolling_features(
     out["GAME_ID"] = out["GAME_ID"].astype(str).str.zfill(10)
     generated = []
     for stat in VENUE_STATS:
-        generated.append(f"OWN_{stat}_VENUE_L")
-        if stat != "PACE":
-            generated.append(f"ALLOW_{stat}_VENUE_L")
+        for window in windows:
+            generated.append(f"OWN_{stat}_VENUE_L{window}")
+            if stat != "PACE":
+                generated.append(f"ALLOW_{stat}_VENUE_L{window}")
     for column in generated:
         out[column] = np.nan
 
