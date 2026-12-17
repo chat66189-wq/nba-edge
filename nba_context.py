@@ -68,9 +68,9 @@ def attach_player_rotation_context(
     a broad 80–120% band of the team boxscore; otherwise they remain missing.
     """
     out = team_rows.copy()
-    for column in PLAYER_CONTEXT_STATS:
-        out[column] = np.nan
     if player_rows is None or player_rows.empty:
+        for column in PLAYER_CONTEXT_STATS:
+            out[column] = np.nan
         return out
 
     required = {"GAME_ID", "PLAYER_ID", "TEAM_ABBREVIATION", "MIN_NUM"}
@@ -120,6 +120,8 @@ def attach_player_rotation_context(
         })
 
     if not records:
+        for column in PLAYER_CONTEXT_STATS:
+            out[column] = np.nan
         return out
     context = pd.DataFrame(records)
     out["GAME_ID"] = out["GAME_ID"].astype(str).str.zfill(10)
@@ -166,7 +168,7 @@ def add_advanced_rolling_features(
         for window in windows:
             out[f"OWN_{stat}_SD_L{window}"] = groups[source].transform(
                 lambda series, w=window: series.shift(1).rolling(
-                    w, min_periods=3
+                    w, min_periods=min(3, w)
                 ).std(ddof=0)
             )
 
