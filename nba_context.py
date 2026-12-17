@@ -203,7 +203,7 @@ def add_venue_rolling_features(
     rows: pd.DataFrame,
     windows: tuple[int, ...] = (5, 10, 15),
 ) -> pd.DataFrame:
-    """Add lagged home-only and away-only team form and opponent-allowed features."""
+    """Add lagged home-only or away-only features for each row's actual venue."""
     required = {"GAME_ID", "GAME_DATE", "TEAM_ABBREVIATION", "IS_HOME"}
     missing = required.difference(rows.columns)
     if missing:
@@ -211,33 +211,35 @@ def add_venue_rolling_features(
 
     out = rows.copy()
     out["GAME_ID"] = out["GAME_ID"].astype(str).str.zfill(10)
-    for venue, is_home in (("HOME", 1), ("AWAY", 0)):
+    generated = []
+    for stat in VENUE_STATS:
+        generated.append(f"OWN_{stat}_VENUE_L")
+        if stat != "PACE":
+            generated.append(f"ALLOW_{stat}_VENUE_L")
+    for column in generated:
+        out[column] = np.nan
+
+    # Compute each venue series separately, then write it back only on rows
+    # where that venue applies. Every row uses strictly earlier games at
+    # the same venue; the current game's boxscore is shifted out.
+    for is_home in (1, 0):
         venue_rows = out.loc[out["IS_HOME"].eq(is_home)].copy()
         venue_rows = venue_rows.sort_values(["TEAM_ABBREVIATION", "GAME_DATE", "GAME_ID"])
-        generated = []
         for stat in VENUE_STATS:
             source = "PACE" if stat == "PACE" else f"REG_{stat}"
-            if source not in venue_rows.columns:
-                continue
             grouped = venue_rows.groupby("TEAM_ABBREVIATION", sort=False)[source]
             for window in windows:
-                col = f"OWN_{stat}_{venue}_L{window}"
-                venue_rows[col] = grouped.transform(
+                col = f"OWN_{stat}_VENUE_L{window}"
+                values = grouped.transform(
                     lambda series, w=window: series.shift(1).rolling(w, min_periods=2).mean()
                 )
-                generated.append(col)
+                out.loc[venue_rows.index, col] = values
                 if stat != "PACE":
                     allowed_source = f"OPP_REG_{stat}"
                     allowed_grouped = venue_rows.groupby("TEAM_ABBREVIATION", sort=False)[allowed_source]
-                    allow_col = f"ALLOW_{stat}_{venue}_L{window}"
-                    venue_rows[allow_col] = allowed_grouped.transform(
+                    allow_col = f"ALLOW_{stat}_VENUE_L{window}"
+                    allowed_values = allowed_grouped.transform(
                         lambda series, w=window: series.shift(1).rolling(w, min_periods=2).mean()
                     )
-                    generated.append(allow_col)
-        out = out.merge(
-            venue_rows[["GAME_ID", "TEAM_ABBREVIATION"] + generated],
-            on=["GAME_ID", "TEAM_ABBREVIATION"],
-            how="left",
-            validate="one_to_one",
-        )
+                    out.loc[venue_rows.index, allow_col] = allowed_values
     return out
