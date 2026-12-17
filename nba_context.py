@@ -190,7 +190,7 @@ def add_advanced_rolling_features(
             counts = np.zeros(len(dates), dtype=float)
             for index, current_date in enumerate(dates):
                 boundary = current_date - np.timedelta64(days, "D")
-                start = int(np.searchsorted(dates, boundary, side="left"))
+                start = int(np.searchsorted(dates, boundary, side="right"))
                 counts[index] = max(0, index - start)
             out.loc[indexes, column] = counts
     return out
