@@ -8,7 +8,8 @@ from nba_roster import (current_team_player_history, filter_injury_rows_for_team
                         displayed_total_from_sides, apply_report_statuses_to_roster,
                         has_valid_visible_player_stats, half_point_line, format_signed_half_line,
                         format_matchup_handicap_lines, normalize_player_name, absence_impact_profile,
-                        append_report_only_absences, format_recommended_total_line)
+                        append_report_only_absences, format_recommended_total_line,
+                        build_player_prop_lines)
 
 
 class RosterHistoryTests(unittest.TestCase):
@@ -287,6 +288,57 @@ class RosterHistoryTests(unittest.TestCase):
         self.assertEqual(format_recommended_total_line(214.2), "214.5")
         self.assertEqual(format_recommended_total_line(223.5), "223.5")
         self.assertEqual(format_recommended_total_line(224.8), "224.5")
+
+
+    def test_player_props_generate_all_four_markets_consecutive_half_lines(self):
+        rows = []
+        for index in range(12):
+            game_date = (pd.Timestamp("2026-11-01") + pd.Timedelta(days=index * 3)).date().isoformat()
+            rows.append({
+                "GAME_ID": f"0026{index:06d}", "PLAYER_ID": "101",
+                "PLAYER_NAME": "Test Player", "TEAM_ABBREVIATION": "LAL",
+                "GAME_DATE": game_date, "MIN_NUM": 28 + (index % 4),
+                "PTS": 18 + (index % 7), "AST": 4 + (index % 3),
+                "REB": 5 + (index % 4), "BLK": index % 3,
+            })
+        status = pd.DataFrame([{
+            "PLAYER_ID": "101", "PLAYER_NAME": "Test Player",
+            "TEAM_ABBREVIATION": "LAL", "Status": "GTD",
+        }])
+        lines, excluded, missing = build_player_prop_lines(
+            pd.DataFrame(rows), "LAL", date(2026, 12, 26),
+            status_rows=status, n_simulations=2500, seed=123,
+        )
+        self.assertFalse(lines.empty)
+        self.assertEqual(set(lines["Estadística"]), {"Puntos", "Asistencias", "Rebotes", "Tapones"})
+        self.assertTrue(lines["Línea"].map(lambda value: round(float(value) % 1, 1) == 0.5).all())
+        self.assertTrue((lines["Más (%)"] + lines["Menos (%)"]).between(99.9, 100.1).all())
+        self.assertTrue(lines["Estado"].eq("GTD · condicionada a jugar").all())
+        self.assertTrue(lines["Muestra (PJ)"].eq(12).all())
+        self.assertTrue(excluded.empty)
+        self.assertTrue(missing.empty)
+
+    def test_player_props_exclude_out_players(self):
+        rows = []
+        for index in range(8):
+            game_date = (pd.Timestamp("2026-11-01") + pd.Timedelta(days=index * 3)).date().isoformat()
+            rows.append({
+                "GAME_ID": f"0027{index:06d}", "PLAYER_ID": "202",
+                "PLAYER_NAME": "Out Player", "TEAM_ABBREVIATION": "BOS",
+                "GAME_DATE": game_date, "MIN_NUM": 25,
+                "PTS": 12, "AST": 3, "REB": 4, "BLK": 1,
+            })
+        status = pd.DataFrame([{
+            "PLAYER_ID": "202", "PLAYER_NAME": "Out Player",
+            "TEAM_ABBREVIATION": "BOS", "Status": "OUT",
+        }])
+        lines, excluded, missing = build_player_prop_lines(
+            pd.DataFrame(rows), "BOS", date(2026, 12, 26),
+            status_rows=status, n_simulations=2500, seed=456,
+        )
+        self.assertTrue(lines.empty)
+        self.assertEqual(excluded["Jugador"].tolist(), ["Out Player"])
+        self.assertTrue(missing.empty)
 
 if __name__ == "__main__":
     unittest.main()

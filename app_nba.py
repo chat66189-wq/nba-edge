@@ -71,7 +71,7 @@ from nba_roster import (current_team_player_history, normalize_team_abbreviation
                         build_matchup_status_rows, displayed_total_from_sides,
                         has_valid_visible_player_stats, half_point_line, format_recommended_total_line,
                         format_signed_half_line, format_matchup_handicap_lines,
-                        apply_report_statuses_to_roster)
+                        apply_report_statuses_to_roster, build_player_prop_lines)
 from nba_context import (
     DERIVED_CONTEXT_STATS, PLAYER_CONTEXT_STATS, VARIABILITY_STATS, TREND_STATS,
     add_boxscore_context_features, attach_player_rotation_context,
@@ -1445,6 +1445,32 @@ def download_schedule(day: date, force: bool = False) -> pd.DataFrame:
             return pd.DataFrame(columns=["GAME_ID", "HOME", "AWAY", "STATUS"])
 
 
+
+def _player_opponent_factors(engine: NBAEngine, opponent_abbr: str) -> Dict[str, float]:
+    """Apply a small, capped recent team-defense adjustment to player stat rates."""
+    history = engine.train_rows.loc[
+        engine.train_rows["TEAM_ABBREVIATION"].eq(normalize_team_abbreviation(opponent_abbr))
+        & (engine.train_rows["GAME_DATE"].dt.date < engine.prediction_day)
+    ].sort_values(["GAME_DATE", "GAME_ID"])
+    factors: Dict[str, float] = {}
+    for stat in ("PTS", "AST", "REB", "BLK"):
+        allowed_col = f"OPP_REG_{stat}"
+        own_col = f"REG_{stat}"
+        if history.empty or allowed_col not in history.columns or own_col not in engine.train_rows.columns:
+            factors[stat] = 1.0
+            continue
+        allowed = pd.to_numeric(history[allowed_col], errors="coerce").dropna()
+        league_base = pd.to_numeric(engine.train_rows[own_col], errors="coerce").dropna().mean()
+        if allowed.empty or not np.isfinite(league_base) or league_base <= 0:
+            factors[stat] = 1.0
+            continue
+        short = float(allowed.tail(5).mean())
+        long = float(allowed.tail(10).mean())
+        raw_factor = 0.60 * short / league_base + 0.40 * long / league_base
+        factors[stat] = float(np.clip(raw_factor, 0.94, 1.06))
+    return factors
+
+
 def predict_match(
     engine: NBAEngine, home_name: str, away_name: str, n_simulations: int = N_SIMULATIONS_DEFAULT,
     seed: int = RANDOM_SEED, injury_home: Optional[pd.DataFrame] = None, injury_away: Optional[pd.DataFrame] = None,
@@ -2166,6 +2192,23 @@ if data_ready:
                                 injury_home=edited_injuries.get(f"{i}_H"),
                                 injury_away=edited_injuries.get(f"{i}_A"),
                             )
+                            home_props, home_out, home_missing = build_player_prop_lines(
+                                player_rows, ht_abbr := resolve_team(home_name)["abbreviation"],
+                                app_day, status_rows=edited_injuries.get(f"{i}_H"),
+                                n_simulations=min(int(simulations), 12000),
+                                seed=RANDOM_SEED + i * 101 + 17,
+                                opponent_factors=_player_opponent_factors(engine, resolve_team(away_name)["abbreviation"]),
+                            )
+                            away_props, away_out, away_missing = build_player_prop_lines(
+                                player_rows, resolve_team(away_name)["abbreviation"],
+                                app_day, status_rows=edited_injuries.get(f"{i}_A"),
+                                n_simulations=min(int(simulations), 12000),
+                                seed=RANDOM_SEED + i * 101 + 53,
+                                opponent_factors=_player_opponent_factors(engine, ht_abbr),
+                            )
+                            p["player_prop_lines"] = pd.concat([home_props, away_props], ignore_index=True)
+                            p["player_prop_excluded"] = pd.concat([home_out, away_out], ignore_index=True)
+                            p["player_prop_no_data"] = pd.concat([home_missing, away_missing], ignore_index=True)
                             predictions.append(p)
                         except Exception as exc:
                             st.error(f"{home_name} vs {away_name}: {exc}")
@@ -2268,6 +2311,72 @@ if data_ready:
                 "y la probabilidad estimada alcanza el umbral interno; para demostrar valor hay que introducir la línea y cuota reales "
                 "en la Calculadora +EV."
             )
+
+            st.subheader("Mercados individuales · jugadores")
+            st.caption(
+                "Porcentajes empíricos calculados con remuestreo ponderado de hasta los últimos 15 partidos de cada jugador, "
+                "minutos recientes y un ajuste defensivo limitado del rival. Las líneas .5 son consecutivas entre P10 y P90. "
+                "GTD = porcentaje condicionado a que el jugador participe; OUT no recibe mercados. "
+                "Estos porcentajes individuales todavía no tienen calibración histórica propia y no prueban valor +EV."
+            )
+            player_market_tabs = st.tabs(["Puntos", "Asistencias", "Rebotes", "Tapones"])
+            for player_tab, stat_label in zip(
+                player_market_tabs, ["Puntos", "Asistencias", "Rebotes", "Tapones"]
+            ):
+                with player_tab:
+                    has_player_data = False
+                    for p in predictions:
+                        player_lines = p.get("player_prop_lines")
+                        if player_lines is None or player_lines.empty:
+                            continue
+                        market_rows = player_lines.loc[
+                            player_lines["Estadística"].eq(stat_label)
+                        ].copy()
+                        if market_rows.empty:
+                            continue
+                        has_player_data = True
+                        matchup_title = f"{p['home_name']} vs. {p['away_name']}"
+                        with st.expander(
+                            f"{matchup_title} · {market_rows['Jugador'].nunique()} jugadores",
+                            expanded=False,
+                        ):
+                            market_rows = market_rows.sort_values(
+                                ["Equipo", "Jugador", "Línea"]
+                            )
+                            st.dataframe(
+                                market_rows,
+                                hide_index=True,
+                                use_container_width=True,
+                                column_config={
+                                    "Minutos proyectados": st.column_config.NumberColumn(format="%.1f"),
+                                    "Proyección": st.column_config.NumberColumn(format="%.1f"),
+                                    "Línea": st.column_config.NumberColumn(format="%.1f"),
+                                    "Más (%)": st.column_config.NumberColumn(format="%.1f%%"),
+                                    "Menos (%)": st.column_config.NumberColumn(format="%.1f%%"),
+                                    "Ajuste rival (%)": st.column_config.NumberColumn(format="%.1f%%"),
+                                },
+                            )
+                    if not has_player_data:
+                        st.info(
+                            "No hay historial individual reciente suficiente para generar este mercado en los partidos seleccionados."
+                        )
+
+            for p in predictions:
+                excluded_players = p.get("player_prop_excluded", pd.DataFrame())
+                missing_players = p.get("player_prop_no_data", pd.DataFrame())
+                if (excluded_players is not None and not excluded_players.empty) or (
+                    missing_players is not None and not missing_players.empty
+                ):
+                    with st.expander(
+                        f"Jugadores sin mercado individual · {p['home_name']} vs. {p['away_name']}",
+                        expanded=False,
+                    ):
+                        if excluded_players is not None and not excluded_players.empty:
+                            st.caption("OUT excluidos de los mercados:")
+                            st.dataframe(excluded_players, hide_index=True, use_container_width=True)
+                        if missing_players is not None and not missing_players.empty:
+                            st.caption("Sin proyección por falta de historial individual reciente verificable:")
+                            st.dataframe(missing_players, hide_index=True, use_container_width=True)
 
             st.subheader("Proyecciones por partido")
             table = _prediction_table(predictions)

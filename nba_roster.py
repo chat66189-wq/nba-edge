@@ -6,6 +6,7 @@ import unicodedata
 from datetime import date
 from typing import Tuple
 
+import numpy as np
 import pandas as pd
 
 
@@ -349,3 +350,229 @@ def current_team_player_history(
     if recent.empty:
         recent = team_history
     return eligible, active_ids, recent
+
+
+def build_player_prop_lines(
+    player_rows: pd.DataFrame,
+    team_abbr: str,
+    day: date,
+    status_rows: pd.DataFrame | None = None,
+    n_simulations: int = 12000,
+    seed: int = 20261226,
+    opponent_factors: dict[str, float] | None = None,
+) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+    """Build empirical player points/assists/rebounds/blocks markets from current-season logs.
+
+    Probabilities are weighted-bootstrap estimates from each player's last 15 appearances.
+    GTD probabilities are conditional on the player taking the court; OUT players are excluded.
+    """
+    stat_labels = {
+        "PTS": "Puntos",
+        "AST": "Asistencias",
+        "REB": "Rebotes",
+        "BLK": "Tapones",
+    }
+    line_columns = [
+        "Jugador", "Equipo", "Estado", "Estadística", "Minutos proyectados",
+        "Proyección", "Línea", "Más (%)", "Menos (%)", "Muestra (PJ)",
+        "Último partido", "Ajuste rival (%)", "Calidad de muestra",
+    ]
+    excluded_columns = ["Jugador", "Equipo", "Estado", "Motivo"]
+    missing_columns = ["Jugador", "Equipo", "Motivo", "Último partido"]
+    empty_lines = pd.DataFrame(columns=line_columns)
+    empty_excluded = pd.DataFrame(columns=excluded_columns)
+    empty_missing = pd.DataFrame(columns=missing_columns)
+    team_code = normalize_team_abbreviation(team_abbr)
+
+    status_by_id: dict[str, str] = {}
+    status_by_name: dict[str, str] = {}
+    if status_rows is not None and not status_rows.empty:
+        for _, row in status_rows.iterrows():
+            raw_status = str(row.get("Status", "Activo") or "Activo").strip()
+            upper_status = raw_status.upper()
+            normalized_status = (
+                upper_status if upper_status in {"OUT", "GTD"}
+                else classify_injury_status(raw_status) or "Activo"
+            )
+            player_id = str(row.get("PLAYER_ID", "") or "").strip()
+            player_name = str(row.get("PLAYER_NAME", row.get("Jugador", "")) or "").strip()
+            if player_id and player_id.lower() != "nan":
+                status_by_id[player_id] = normalized_status
+            key = normalize_player_name(player_name)
+            if key:
+                status_by_name[key] = normalized_status
+
+    if player_rows is None or player_rows.empty:
+        return empty_lines, empty_excluded, empty_missing
+
+    _, active_ids, team_history = current_team_player_history(
+        player_rows, team_code, day, lookback_days=180
+    )
+    if team_history.empty or not active_ids:
+        no_data_rows = []
+        if status_rows is not None and not status_rows.empty:
+            for _, row in status_rows.iterrows():
+                name = str(row.get("PLAYER_NAME", row.get("Jugador", "")) or "").strip()
+                if name:
+                    status = status_by_name.get(normalize_player_name(name), "Activo")
+                    reason = "OUT · sin mercado" if status == "OUT" else "Sin historial verificable de esta temporada"
+                    no_data_rows.append({
+                        "Jugador": name, "Equipo": team_code, "Motivo": reason,
+                        "Último partido": "N/D",
+                    })
+        return empty_lines, empty_excluded, pd.DataFrame(no_data_rows, columns=missing_columns)
+
+    history = team_history.copy()
+    history["PLAYER_ID"] = history["PLAYER_ID"].astype(str).str.strip()
+    history["GAME_DATE"] = pd.to_datetime(history["GAME_DATE"], errors="coerce").dt.normalize()
+    if "MIN_NUM" not in history.columns:
+        history["MIN_NUM"] = pd.to_numeric(history.get("MIN", 0), errors="coerce")
+    history["MIN_NUM"] = pd.to_numeric(history["MIN_NUM"], errors="coerce")
+    for stat in stat_labels:
+        if stat not in history.columns:
+            history[stat] = 0.0
+        history[stat] = pd.to_numeric(history[stat], errors="coerce").fillna(0.0).clip(lower=0.0)
+
+    rng = np.random.default_rng(int(seed))
+    draws_count = max(2000, min(int(n_simulations), 30000))
+    factor_map = opponent_factors or {}
+    records: list[dict] = []
+    excluded: list[dict] = []
+    missing: list[dict] = []
+    processed_ids: set[str] = set()
+
+    for player_id in sorted(active_ids):
+        group = history.loc[history["PLAYER_ID"].eq(str(player_id))].copy()
+        if group.empty:
+            continue
+        group = group.sort_values(["GAME_DATE", "GAME_ID"] if "GAME_ID" in group.columns else ["GAME_DATE"])
+        player_name = str(group.iloc[-1].get("PLAYER_NAME", "") or "").strip()
+        status = status_by_id.get(str(player_id), status_by_name.get(normalize_player_name(player_name), "Activo"))
+        processed_ids.add(str(player_id))
+
+        if status == "OUT":
+            excluded.append({
+                "Jugador": player_name, "Equipo": team_code, "Estado": "OUT",
+                "Motivo": "Excluido: no se generan mercados para jugadores OUT.",
+            })
+            continue
+
+        group = group.loc[group["MIN_NUM"].notna() & (group["MIN_NUM"] > 0)].copy()
+        if group.empty:
+            missing.append({
+                "Jugador": player_name, "Equipo": team_code,
+                "Motivo": "Sin minutos válidos en el historial disponible.",
+                "Último partido": "N/D",
+            })
+            continue
+        latest_date = pd.Timestamp(group["GAME_DATE"].max())
+        age_days = max(0, int((pd.Timestamp(day) - latest_date).days))
+        if age_days > 45:
+            missing.append({
+                "Jugador": player_name, "Equipo": team_code,
+                "Motivo": f"Sin aparición en los últimos 45 días ({age_days} días).",
+                "Último partido": latest_date.date().isoformat(),
+            })
+            continue
+
+        logs = group.tail(15).reset_index(drop=True)
+        minutes = pd.to_numeric(logs["MIN_NUM"], errors="coerce").fillna(0.0).to_numpy(dtype=float)
+        valid_min = minutes > 0
+        logs = logs.loc[valid_min].reset_index(drop=True)
+        minutes = minutes[valid_min]
+        if len(logs) == 0:
+            continue
+
+        # Recency-weighted bootstrap: the latest appearance has the largest weight.
+        recency = np.arange(len(logs) - 1, -1, -1, dtype=float)
+        weights = np.power(0.5, recency / 6.0)
+        weights = weights / weights.sum()
+        expected_minutes = float(np.dot(weights, minutes))
+        sample_index = rng.choice(len(logs), size=draws_count, replace=True, p=weights)
+        sampled_minutes = np.clip(
+            expected_minutes + 0.85 * (minutes[sample_index] - expected_minutes),
+            0.0, 55.0,
+        )
+        quality = (
+            "Alta (10+ PJ)" if len(logs) >= 10
+            else "Media (5-9 PJ)" if len(logs) >= 5
+            else "Baja (<5 PJ)"
+        )
+        player_status = (
+            "GTD · condicionada a jugar" if status == "GTD" else "Activo"
+        )
+
+        for stat, label in stat_labels.items():
+            observed = pd.to_numeric(logs[stat], errors="coerce").fillna(0.0).to_numpy(dtype=float)
+            rates = np.divide(
+                observed, minutes, out=np.zeros_like(observed), where=minutes > 0
+            )
+            factor = float(factor_map.get(stat, 1.0))
+            if not np.isfinite(factor):
+                factor = 1.0
+            factor = float(np.clip(factor, 0.90, 1.10))
+            simulated = np.rint(np.maximum(
+                0.0, rates[sample_index] * sampled_minutes * factor
+            ))
+            if simulated.size == 0:
+                continue
+            projection = float(np.mean(simulated))
+            q10, q90 = np.quantile(simulated, [0.10, 0.90])
+            first_line = float(np.floor(q10) + 0.5)
+            last_line = float(np.ceil(q90) - 0.5)
+            if last_line < first_line:
+                last_line = first_line
+            market_lines = np.arange(first_line, last_line + 0.01, 1.0)
+            for market_line in market_lines:
+                p_over = float(np.mean(simulated > market_line)) * 100.0
+                p_under = float(np.mean(simulated < market_line)) * 100.0
+                records.append({
+                    "Jugador": player_name,
+                    "Equipo": team_code,
+                    "Estado": player_status,
+                    "Estadística": label,
+                    "Minutos proyectados": expected_minutes,
+                    "Proyección": projection,
+                    "Línea": round(float(market_line), 1),
+                    "Más (%)": p_over,
+                    "Menos (%)": p_under,
+                    "Muestra (PJ)": int(len(logs)),
+                    "Último partido": latest_date.date().isoformat(),
+                    "Ajuste rival (%)": factor * 100.0,
+                    "Calidad de muestra": quality,
+                })
+
+    # Keep official/manual absences visible even when they cannot receive a data-backed projection.
+    if status_rows is not None and not status_rows.empty:
+        for _, row in status_rows.iterrows():
+            player_id = str(row.get("PLAYER_ID", "") or "").strip()
+            player_name = str(row.get("PLAYER_NAME", row.get("Jugador", "")) or "").strip()
+            if not player_name or (player_id and player_id in processed_ids):
+                continue
+            status = status_by_name.get(normalize_player_name(player_name), "Activo")
+            if status == "OUT":
+                excluded.append({
+                    "Jugador": player_name, "Equipo": team_code, "Estado": "OUT",
+                    "Motivo": "Excluido: OUT y sin historial individual suficiente.",
+                })
+            else:
+                missing.append({
+                    "Jugador": player_name, "Equipo": team_code,
+                    "Motivo": "Sin historial individual verificable para esta temporada.",
+                    "Último partido": "N/D",
+                })
+
+    lines_frame = pd.DataFrame(records, columns=line_columns)
+    if not lines_frame.empty:
+        lines_frame = lines_frame.sort_values(
+            ["Equipo", "Jugador", "Estadística", "Línea"]
+        ).reset_index(drop=True)
+    return (
+        lines_frame,
+        pd.DataFrame(excluded, columns=excluded_columns).drop_duplicates(
+            subset=["Jugador", "Equipo"], keep="first"
+        ).reset_index(drop=True),
+        pd.DataFrame(missing, columns=missing_columns).drop_duplicates(
+            subset=["Jugador", "Equipo"], keep="first"
+        ).reset_index(drop=True),
+    )
