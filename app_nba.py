@@ -1937,6 +1937,168 @@ def _is_pregame_status(status: Any) -> bool:
     return True
 
 
+def build_best_picks_by_game(predictions: List[dict]) -> Dict[str, List[dict]]:
+    """Devuelve el mejor candidato disponible de cada mercado dentro de cada partido.
+
+    Las líneas son referencias calculadas por el modelo; no son cuotas ni líneas
+    publicadas por una casa de apuestas.
+    """
+    result: Dict[str, List[dict]] = {}
+    player_market_categories = {
+        "Puntos": "Puntos de jugador",
+        "Asistencias": "Asistencias de jugador",
+        "Rebotes": "Rebotes de jugador",
+        "Tapones": "Tapones de jugador",
+        "Robos": "Robos de jugador",
+        "Dobles anotados": "Dobles anotados por jugador",
+        "Triples anotados": "Triples de jugador",
+        "Tiros de campo anotados": "Tiros de campo de jugador",
+        "Tiros libres anotados": "Tiros libres de jugador",
+        "Pérdidas": "Pérdidas de jugador",
+        "Rebotes ofensivos": "Rebotes ofensivos de jugador",
+        "Rebotes defensivos": "Rebotes defensivos de jugador",
+        "Puntos + Rebotes + Asistencias": "PRA de jugador",
+        "Puntos + Rebotes": "Puntos + Rebotes de jugador",
+        "Puntos + Asistencias": "Puntos + Asistencias de jugador",
+        "Rebotes + Asistencias": "Rebotes + Asistencias de jugador",
+        "Robos + Tapones": "Robos + Tapones de jugador",
+    }
+    team_category = {
+        "PTS": "Puntos de equipo",
+        "REB": "Rebotes de equipo",
+        "OREB": "Rebotes ofensivos de equipo",
+        "DREB": "Rebotes defensivos de equipo",
+        "AST": "Asistencias de equipo",
+        "FG3M": "Triples de equipo",
+        "TOV": "Pérdidas de equipo",
+        "BLK": "Tapones de equipo",
+        "FTM": "Tiros libres de equipo",
+        "FGM": "Tiros de campo de equipo",
+        "PF": "Faltas de equipo",
+    }
+    for prediction in predictions:
+        matchup = f"{prediction['home_name']} vs. {prediction['away_name']}"
+        candidates: Dict[str, dict] = {}
+
+        def add_candidate(category: str, selection: str, line: str, probability: float,
+                          basis: str, calibrated: bool = False) -> None:
+            if not np.isfinite(probability):
+                return
+            row = {
+                "Mercado": category,
+                "Selección": selection,
+                "Línea modelo": line,
+                "Probabilidad (%)": float(probability) * 100.0,
+                "Base": basis,
+                "Estado": "Candidato destacado" if probability >= 0.58 else "Sin ventaja clara",
+            }
+            current = candidates.get(category)
+            if current is None or row["Probabilidad (%)"] > current["Probabilidad (%)"]:
+                candidates[category] = row
+
+        # Ganador final (la NBA no liquida un empate).
+        home_probability = float(prediction.get("home_win_prob", 0.5))
+        away_probability = float(prediction.get("away_win_prob", 1.0 - home_probability))
+        winner = prediction["home_name"] if home_probability >= away_probability else prediction["away_name"]
+        add_candidate(
+            "Ganador del partido", winner, "Ganador final",
+            max(home_probability, away_probability), "Probabilidad calibrada del modelo",
+            calibrated=True,
+        )
+
+        # Hándicap del modelo: línea justa en .5 y frecuencia de cobertura simulada.
+        try:
+            home_line_text, away_line_text = format_matchup_handicap_lines(
+                float(prediction["home_prediction"]["PTS"]) - float(prediction["away_prediction"]["PTS"])
+            )
+            margin = np.asarray(prediction["simulations"]["margin"], dtype=float)
+            handicap_options = [
+                (prediction["home_name"], float(home_line_text), float(np.mean(margin + float(home_line_text) > 0))),
+                (prediction["away_name"], float(away_line_text), float(np.mean(-margin + float(away_line_text) > 0))),
+            ]
+            best_handicap = max(handicap_options, key=lambda item: item[2])
+            add_candidate(
+                "Hándicap", f"{best_handicap[0]} {best_handicap[1]:+.1f}",
+                f"{best_handicap[1]:+.1f}", best_handicap[2],
+                "Cobertura empírica de la simulación",
+            )
+        except (KeyError, TypeError, ValueError):
+            pass
+
+        # Mercados de equipo: total del partido, puntos por lado y estadísticas.
+        market_specs = [
+            ("Total de puntos del partido", "total", prediction["simulations"]["total_points"],
+             prediction["total_prediction"]["PTS"], "total_pts", "PTS"),
+            ("Puntos de equipo", "home", prediction["simulations"]["home"]["PTS"],
+             prediction["home_prediction"]["PTS"], "team_pts", "PTS"),
+            ("Puntos de equipo", "away", prediction["simulations"]["away"]["PTS"],
+             prediction["away_prediction"]["PTS"], "team_pts", "PTS"),
+        ]
+        for stat, category in team_category.items():
+            if stat == "PTS":
+                continue
+            for scope, team_name in (("total", "Ambos equipos"), ("home", prediction["home_name"]),
+                                     ("away", prediction["away_name"])):
+                sim_scope = "total" if scope == "total" else scope
+                values = prediction["simulations"].get(sim_scope, {}).get(stat)
+                projected = prediction["total_prediction" if scope == "total" else f"{scope}_prediction"].get(stat)
+                if values is None or projected is None:
+                    continue
+                market_key = f"stat_total_{stat}" if scope == "total" else f"stat_team_{stat}"
+                market_specs.append((
+                    f"{category} · {team_name}", scope, values, projected, market_key, stat
+                ))
+
+        for category, scope, values, projected, calibration_key, stat in market_specs:
+            try:
+                pick = best_over_under_pick(
+                    values, float(projected),
+                    prediction.get("probability_calibrators", {}), calibration_key,
+                )
+                if category == "Total de puntos del partido":
+                    selection = f"{pick['label']} total"
+                elif category == "Puntos de equipo":
+                    team_name = prediction["home_name"] if scope == "home" else prediction["away_name"]
+                    selection = f"{pick['label']} {team_name}"
+                else:
+                    selection = f"{pick['label']} · {category.split(' · ')[-1]}"
+                add_candidate(
+                    category, selection, f"{float(pick['line']):.1f}",
+                    float(pick["p_win"]), "Simulación del equipo",
+                    calibrated=calibration_key in prediction.get("probability_calibrators", {}),
+                )
+            except (KeyError, TypeError, ValueError):
+                continue
+
+        # Mejor línea de jugador por cada tipo de estadística, dentro del partido.
+        player_lines = prediction.get("player_prop_lines")
+        if player_lines is not None and not player_lines.empty:
+            for stat_label, category in player_market_categories.items():
+                rows = player_lines.loc[player_lines["Estadística"].eq(stat_label)].copy()
+                if rows.empty:
+                    continue
+                rows["__best_probability"] = rows[["Más (%)", "Menos (%)"]].max(axis=1)
+                rows["__side"] = np.where(rows["Más (%)"] >= rows["Menos (%)"], "MÁS", "MENOS")
+                best = rows.sort_values("__best_probability", ascending=False).iloc[0]
+                selection = (
+                    f"{best['__side']} · {best['Jugador']} ({best['Equipo']})"
+                )
+                status = str(best.get("Estado", "Activo"))
+                if status.upper() == "GTD":
+                    selection += " · GTD"
+                add_candidate(
+                    category, selection, f"{float(best['Línea']):.1f}",
+                    float(best["__best_probability"]) / 100.0,
+                    "Remuestreo individual; condicionado a jugar" if status.upper() == "GTD"
+                    else "Remuestreo de los últimos partidos",
+                )
+
+        result[matchup] = sorted(
+            candidates.values(), key=lambda item: item["Mercado"].casefold()
+        )
+    return result
+
+
 def _prediction_table(preds: List[dict]) -> pd.DataFrame:
     records = []
     for p in preds:
@@ -2396,6 +2558,33 @@ if data_ready:
                         st.info(
                             "No hay datos suficientes para mostrar este apartado en los partidos seleccionados."
                         )
+
+            st.subheader("Mejores picks por partido · selección automática por mercado")
+            st.caption(
+                "Se muestra un único candidato con la mayor probabilidad estimada dentro de cada mercado y partido. "
+                "Las líneas son referencias del modelo, no cuotas ni líneas reales de una casa. "
+                "En jugadores, los porcentajes son empíricos y los GTD están condicionados a que participen."
+            )
+            best_picks_by_game = build_best_picks_by_game(predictions)
+            for matchup, picks in best_picks_by_game.items():
+                with st.expander(matchup, expanded=True):
+                    if picks:
+                        best_df = pd.DataFrame(picks)
+                        st.dataframe(
+                            best_df,
+                            hide_index=True,
+                            use_container_width=True,
+                            column_config={
+                                "Línea modelo": st.column_config.TextColumn(),
+                                "Probabilidad (%)": st.column_config.NumberColumn(format="%.1f%%"),
+                            },
+                        )
+                    else:
+                        st.info("No hay simulaciones o datos suficientes para elegir picks en este partido.")
+            st.caption(
+                "Un porcentaje alto no demuestra valor +EV por sí solo. Para evaluar valor esperado hacen falta "
+                "la línea y la cuota reales disponibles en tu casa de apuestas."
+            )
 
             for p in predictions:
                 excluded_players = p.get("player_prop_excluded", pd.DataFrame())
