@@ -1099,6 +1099,11 @@ def simulate_joint(
     # Lesiones pueden ajustar variables; el marcador siempre se deriva del boxscore.
     home["PTS"] = _points_from_boxscore(home)
     away["PTS"] = _points_from_boxscore(away)
+    # Guardar el resultado al final de los 48 minutos, antes de cualquier prórroga.
+    regulation_margin = home["PTS"].astype(float) - away["PTS"].astype(float)
+    regulation_home_win_probability = float(np.mean(regulation_margin > 0))
+    regulation_draw_probability = float(np.mean(regulation_margin == 0))
+    regulation_away_win_probability = float(np.mean(regulation_margin < 0))
     ot_probability = _simulate_overtime(home, away, pred_home, pred_away, overtime_pool, rng)
     home["FG2M"] = np.maximum(0, home["FGM"] - home["FG3M"])
     away["FG2M"] = np.maximum(0, away["FGM"] - away["FG3M"])
@@ -1107,6 +1112,10 @@ def simulate_joint(
     return {
         "home": home, "away": away, "total": total, "margin": margin,
         "total_points": total["PTS"], "regulation_tie_probability": ot_probability,
+        "regulation_margin": regulation_margin,
+        "regulation_home_win_probability": regulation_home_win_probability,
+        "regulation_draw_probability": regulation_draw_probability,
+        "regulation_away_win_probability": regulation_away_win_probability,
         "home_win_probability_raw": float(np.mean(margin > 0)),
         "home_injury_impacts": home_injury_impacts,
         "away_injury_impacts": away_injury_impacts,
@@ -1544,6 +1553,9 @@ def predict_match(
         "home_abbr": home_team["abbreviation"], "away_abbr": away_team["abbreviation"],
         "home_prediction": home_means, "away_prediction": away_means, "total_prediction": total_means,
         "home_win_prob": calibrated_win, "away_win_prob": 1.0 - calibrated_win,
+        "regulation_home_win_prob": float(sims["regulation_home_win_probability"]),
+        "regulation_draw_prob": float(sims["regulation_draw_probability"]),
+        "regulation_away_win_prob": float(sims["regulation_away_win_probability"]),
         "expected_margin_home": float(np.mean(sims["margin"])),
         "fair_handicap_home": float(np.mean(sims["margin"])),
         "fair_handicap_away": -float(np.mean(sims["margin"])),
@@ -2319,47 +2331,70 @@ if data_ready:
                 "GTD = porcentaje condicionado a que el jugador participe; OUT no recibe mercados. "
                 "Estos porcentajes individuales todavía no tienen calibración histórica propia y no prueban valor +EV."
             )
-            player_market_names = ["Puntos", "Asistencias", "Rebotes", "Tapones", "Robos", "Dobles anotados", "Triples anotados", "Tiros de campo anotados", "Tiros libres anotados", "Pérdidas", "Rebotes ofensivos", "Rebotes defensivos", "Puntos + Rebotes + Asistencias", "Puntos + Rebotes", "Puntos + Asistencias", "Rebotes + Asistencias", "Robos + Tapones"]
+            player_market_names = ["Resultado", "Puntos", "Asistencias", "Rebotes", "Tapones", "Robos", "Dobles anotados", "Triples anotados", "Tiros de campo anotados", "Tiros libres anotados", "Pérdidas", "Rebotes ofensivos", "Rebotes defensivos", "Puntos + Rebotes + Asistencias", "Puntos + Rebotes", "Puntos + Asistencias", "Rebotes + Asistencias", "Robos + Tapones"]
             player_market_tabs = st.tabs(player_market_names)
             for player_tab, stat_label in zip(
                 player_market_tabs, player_market_names
             ):
                 with player_tab:
                     has_player_data = False
-                    for p in predictions:
-                        player_lines = p.get("player_prop_lines")
-                        if player_lines is None or player_lines.empty:
-                            continue
-                        market_rows = player_lines.loc[
-                            player_lines["Estadística"].eq(stat_label)
-                        ].copy()
-                        if market_rows.empty:
-                            continue
-                        has_player_data = True
-                        matchup_title = f"{p['home_name']} vs. {p['away_name']}"
-                        with st.expander(
-                            f"{matchup_title} · {market_rows['Jugador'].nunique()} jugadores",
-                            expanded=False,
-                        ):
-                            market_rows = market_rows.sort_values(
-                                ["Equipo", "Jugador", "Línea"]
-                            )
-                            st.dataframe(
-                                market_rows,
-                                hide_index=True,
-                                use_container_width=True,
-                                column_config={
-                                    "Minutos proyectados": st.column_config.NumberColumn(format="%.1f"),
-                                    "Proyección": st.column_config.NumberColumn(format="%.1f"),
-                                    "Línea": st.column_config.NumberColumn(format="%.1f"),
-                                    "Más (%)": st.column_config.NumberColumn(format="%.1f%%"),
-                                    "Menos (%)": st.column_config.NumberColumn(format="%.1f%%"),
-                                    "Ajuste rival (%)": st.column_config.NumberColumn(format="%.1f%%"),
-                                },
-                            )
+                    if stat_label == "Resultado":
+                        for p in predictions:
+                            has_player_data = True
+                            matchup_title = f"{p['home_name']} vs. {p['away_name']}"
+                            with st.expander(matchup_title, expanded=True):
+                                result_cols = st.columns(3)
+                                result_cols[0].metric(
+                                    f"Gana {p['home_name']}",
+                                    f"{p['regulation_home_win_prob']:.1%}",
+                                )
+                                result_cols[1].metric(
+                                    "Empate (48 minutos)",
+                                    f"{p['regulation_draw_prob']:.1%}",
+                                )
+                                result_cols[2].metric(
+                                    f"Gana {p['away_name']}",
+                                    f"{p['regulation_away_win_prob']:.1%}",
+                                )
+                                st.caption(
+                                    "Probabilidades del resultado al terminar el tiempo reglamentario. "
+                                    "Si hay empate, el partido va a prórroga; en la NBA no existe empate como resultado final."
+                                )
+                    else:
+                        for p in predictions:
+                            player_lines = p.get("player_prop_lines")
+                            if player_lines is None or player_lines.empty:
+                                continue
+                            market_rows = player_lines.loc[
+                                player_lines["Estadística"].eq(stat_label)
+                            ].copy()
+                            if market_rows.empty:
+                                continue
+                            has_player_data = True
+                            matchup_title = f"{p['home_name']} vs. {p['away_name']}"
+                            with st.expander(
+                                f"{matchup_title} · {market_rows['Jugador'].nunique()} jugadores",
+                                expanded=False,
+                            ):
+                                market_rows = market_rows.sort_values(
+                                    ["Equipo", "Jugador", "Línea"]
+                                )
+                                st.dataframe(
+                                    market_rows,
+                                    hide_index=True,
+                                    use_container_width=True,
+                                    column_config={
+                                        "Minutos proyectados": st.column_config.NumberColumn(format="%.1f"),
+                                        "Proyección": st.column_config.NumberColumn(format="%.1f"),
+                                        "Línea": st.column_config.NumberColumn(format="%.1f"),
+                                        "Más (%)": st.column_config.NumberColumn(format="%.1f%%"),
+                                        "Menos (%)": st.column_config.NumberColumn(format="%.1f%%"),
+                                        "Ajuste rival (%)": st.column_config.NumberColumn(format="%.1f%%"),
+                                    },
+                                )
                     if not has_player_data:
                         st.info(
-                            "No hay historial individual reciente suficiente para generar este mercado en los partidos seleccionados."
+                            "No hay datos suficientes para mostrar este apartado en los partidos seleccionados."
                         )
 
             for p in predictions:
