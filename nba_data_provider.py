@@ -59,7 +59,7 @@ TEAM_COLUMNS = [
 PLAYER_COLUMNS = [
     "GAME_ID", "GAME_DATE", "PLAYER_ID", "PLAYER_NAME", "TEAM_ID", "TEAM_ABBREVIATION",
     "MIN", "PTS", "REB", "AST", "FG3M", "TOV", "BLK", "FGM", "FGA", "FTA",
-    "OREB", "DREB", "FTM",
+    "OREB", "DREB", "FTM", "STL",
 ]
 
 
@@ -248,7 +248,7 @@ def _team_stat_map(team_box: dict) -> dict[str, float]:
         "MIN": _min_to_float(stats.get("minutes", stats.get("min", 0))),
         "FGA": fga, "FTA": fta, "FGM": fgm, "FG3M": fg3m, "FTM": ftm,
         "OREB": oreb, "DREB": dreb, "REB": reb,
-        "AST": _pick(stats, "assists", "ast"), "BLK": _pick(stats, "blocks", "blk"),
+        "AST": _pick(stats, "assists", "ast"), "BLK": _pick(stats, "blocks", "blk"), "STL": _pick(stats, "steals", "stl"),
         "TOV": _pick(stats, "totalturnovers", "turnovers", "turnover", "to", "tov"),
         "PF": _pick(stats, "fouls", "personalfouls", "personal_fouls", "pf"),
         "PTS": _pick(stats, "points", "pts"),
@@ -289,7 +289,7 @@ def _player_rows_for_team(team_entry: dict, game_id: str, game_date: str, team_a
                 "TEAM_ID": team_id, "TEAM_ABBREVIATION": team_abbr, "MIN": minutes,
                 "PTS": p("pts", "points"), "REB": p("reb", "rebounds"),
                 "AST": p("ast", "assists"), "FG3M": fg3m or p("3pm", "fg3m"),
-                "TOV": p("to", "tov", "turnovers"), "BLK": p("blk", "blocks"),
+                "TOV": p("to", "tov", "turnovers"), "BLK": p("blk", "blocks"), "STL": p("stl", "steals"),
                 "FGM": fgm or p("fgm"), "FGA": fga or p("fga"), "FTA": fta or p("fta"),
                 "OREB": p("oreb", "or"), "DREB": p("dreb", "dr"), "FTM": ftm or p("ftm"),
             })

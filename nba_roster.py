@@ -366,12 +366,28 @@ def build_player_prop_lines(
     Probabilities are weighted-bootstrap estimates from each player's last 15 appearances.
     GTD probabilities are conditional on the player taking the court; OUT players are excluded.
     """
-    stat_labels = {
+    base_stat_labels = {
         "PTS": "Puntos",
         "AST": "Asistencias",
         "REB": "Rebotes",
         "BLK": "Tapones",
+        "STL": "Robos",
+        "FG2M": "Dobles anotados",
+        "FG3M": "Triples anotados",
+        "FGM": "Tiros de campo anotados",
+        "FTM": "Tiros libres anotados",
+        "TOV": "Pérdidas",
+        "OREB": "Rebotes ofensivos",
+        "DREB": "Rebotes defensivos",
     }
+    combo_labels = {
+        "PRA": "Puntos + Rebotes + Asistencias",
+        "PR": "Puntos + Rebotes",
+        "PA": "Puntos + Asistencias",
+        "RA": "Rebotes + Asistencias",
+        "SB": "Robos + Tapones",
+    }
+    stat_labels = {**base_stat_labels, **combo_labels}
     line_columns = [
         "Jugador", "Equipo", "Estado", "Estadística", "Minutos proyectados",
         "Proyección", "Línea", "Más (%)", "Menos (%)", "Muestra (PJ)",
@@ -428,10 +444,17 @@ def build_player_prop_lines(
     if "MIN_NUM" not in history.columns:
         history["MIN_NUM"] = pd.to_numeric(history.get("MIN", 0), errors="coerce")
     history["MIN_NUM"] = pd.to_numeric(history["MIN_NUM"], errors="coerce")
-    for stat in stat_labels:
+    raw_stat_columns = ["PTS", "AST", "REB", "BLK", "STL", "FG3M", "FGM", "FTM", "TOV", "OREB", "DREB"]
+    for stat in raw_stat_columns:
         if stat not in history.columns:
-            history[stat] = 0.0
-        history[stat] = pd.to_numeric(history[stat], errors="coerce").fillna(0.0).clip(lower=0.0)
+            history[stat] = np.nan
+        history[stat] = pd.to_numeric(history[stat], errors="coerce").clip(lower=0.0)
+    # Dobles anotados = tiros de campo convertidos menos triples convertidos.
+    history["FG2M"] = (history["FGM"] - history["FG3M"]).clip(lower=0.0)
+    # No inferir robos ni tapones si la fuente no los entregó.
+    for stat in ("PTS", "AST", "REB", "BLK", "STL", "FG2M", "FG3M", "FGM", "FTM", "TOV", "OREB", "DREB"):
+        if stat in history.columns:
+            history[stat] = pd.to_numeric(history[stat], errors="coerce")
 
     rng = np.random.default_rng(int(seed))
     draws_count = max(2000, min(int(n_simulations), 30000))
@@ -502,8 +525,15 @@ def build_player_prop_lines(
             "GTD · condicionada a jugar" if status == "GTD" else "Activo"
         )
 
-        for stat, label in stat_labels.items():
-            observed = pd.to_numeric(logs[stat], errors="coerce").fillna(0.0).to_numpy(dtype=float)
+        simulated_by_stat: dict[str, np.ndarray] = {}
+        for stat in base_stat_labels:
+            if stat not in logs.columns:
+                continue
+            observed_series = pd.to_numeric(logs[stat], errors="coerce")
+            # If a provider does not supply a field, suppress that market instead of fabricating zeros.
+            if observed_series.notna().sum() < max(3, int(np.ceil(len(logs) * 0.60))):
+                continue
+            observed = observed_series.fillna(0.0).to_numpy(dtype=float)
             rates = np.divide(
                 observed, minutes, out=np.zeros_like(observed), where=minutes > 0
             )
@@ -511,9 +541,28 @@ def build_player_prop_lines(
             if not np.isfinite(factor):
                 factor = 1.0
             factor = float(np.clip(factor, 0.90, 1.10))
-            simulated = np.rint(np.maximum(
+            simulated_by_stat[stat] = np.rint(np.maximum(
                 0.0, rates[sample_index] * sampled_minutes * factor
             ))
+        if "FGM" in simulated_by_stat and "FG3M" in simulated_by_stat:
+            simulated_by_stat["FG2M"] = np.maximum(
+                0, simulated_by_stat["FGM"] - simulated_by_stat["FG3M"]
+            )
+        if all(key in simulated_by_stat for key in ("PTS", "REB", "AST")):
+            simulated_by_stat["PRA"] = (
+                simulated_by_stat["PTS"] + simulated_by_stat["REB"] + simulated_by_stat["AST"]
+            )
+        if all(key in simulated_by_stat for key in ("PTS", "REB")):
+            simulated_by_stat["PR"] = simulated_by_stat["PTS"] + simulated_by_stat["REB"]
+        if all(key in simulated_by_stat for key in ("PTS", "AST")):
+            simulated_by_stat["PA"] = simulated_by_stat["PTS"] + simulated_by_stat["AST"]
+        if all(key in simulated_by_stat for key in ("REB", "AST")):
+            simulated_by_stat["RA"] = simulated_by_stat["REB"] + simulated_by_stat["AST"]
+        if all(key in simulated_by_stat for key in ("STL", "BLK")):
+            simulated_by_stat["SB"] = simulated_by_stat["STL"] + simulated_by_stat["BLK"]
+
+        for stat, simulated in simulated_by_stat.items():
+            label = stat_labels[stat]
             if simulated.size == 0:
                 continue
             projection = float(np.mean(simulated))
@@ -538,7 +587,7 @@ def build_player_prop_lines(
                     "Menos (%)": p_under,
                     "Muestra (PJ)": int(len(logs)),
                     "Último partido": latest_date.date().isoformat(),
-                    "Ajuste rival (%)": factor * 100.0,
+                    "Ajuste rival (%)": float(factor_map.get(stat, 1.0)) * 100.0,
                     "Calidad de muestra": quality,
                 })
 

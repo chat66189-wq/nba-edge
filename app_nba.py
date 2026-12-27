@@ -2315,13 +2315,14 @@ if data_ready:
             st.subheader("Mercados individuales · jugadores")
             st.caption(
                 "Porcentajes empíricos calculados con remuestreo ponderado de hasta los últimos 15 partidos de cada jugador, "
-                "minutos recientes y un ajuste defensivo limitado del rival. Las líneas .5 son consecutivas entre P10 y P90. "
+                "minutos recientes y un ajuste defensivo limitado del rival. Incluye puntos, asistencias, rebotes, tapones, robos, dobles, triples, tiros de campo, tiros libres, pérdidas y combinadas. Las líneas .5 son consecutivas entre P10 y P90. "
                 "GTD = porcentaje condicionado a que el jugador participe; OUT no recibe mercados. "
                 "Estos porcentajes individuales todavía no tienen calibración histórica propia y no prueban valor +EV."
             )
-            player_market_tabs = st.tabs(["Puntos", "Asistencias", "Rebotes", "Tapones"])
+            player_market_names = ["Puntos", "Asistencias", "Rebotes", "Tapones", "Robos", "Dobles anotados", "Triples anotados", "Tiros de campo anotados", "Tiros libres anotados", "Pérdidas", "Rebotes ofensivos", "Rebotes defensivos", "Puntos + Rebotes + Asistencias", "Puntos + Rebotes", "Puntos + Asistencias", "Rebotes + Asistencias", "Robos + Tapones"]
+            player_market_tabs = st.tabs(player_market_names)
             for player_tab, stat_label in zip(
-                player_market_tabs, ["Puntos", "Asistencias", "Rebotes", "Tapones"]
+                player_market_tabs, player_market_names
             ):
                 with player_tab:
                     has_player_data = False

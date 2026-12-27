@@ -299,7 +299,9 @@ class RosterHistoryTests(unittest.TestCase):
                 "PLAYER_NAME": "Test Player", "TEAM_ABBREVIATION": "LAL",
                 "GAME_DATE": game_date, "MIN_NUM": 28 + (index % 4),
                 "PTS": 18 + (index % 7), "AST": 4 + (index % 3),
-                "REB": 5 + (index % 4), "BLK": index % 3,
+                "REB": 5 + (index % 4), "BLK": index % 3, "STL": index % 2,
+                "FGM": 7 + (index % 4), "FG3M": 2 + (index % 2), "FTM": 3 + (index % 3),
+                "TOV": 1 + (index % 3), "OREB": 1 + (index % 2), "DREB": 4 + (index % 3),
             })
         status = pd.DataFrame([{
             "PLAYER_ID": "101", "PLAYER_NAME": "Test Player",
@@ -310,7 +312,7 @@ class RosterHistoryTests(unittest.TestCase):
             status_rows=status, n_simulations=2500, seed=123,
         )
         self.assertFalse(lines.empty)
-        self.assertEqual(set(lines["Estadística"]), {"Puntos", "Asistencias", "Rebotes", "Tapones"})
+        self.assertTrue({"Puntos", "Asistencias", "Rebotes", "Tapones", "Dobles anotados", "Triples anotados", "Puntos + Rebotes + Asistencias"}.issubset(set(lines["Estadística"])))
         self.assertTrue(lines["Línea"].map(lambda value: round(float(value) % 1, 1) == 0.5).all())
         self.assertTrue((lines["Más (%)"] + lines["Menos (%)"]).between(99.9, 100.1).all())
         self.assertTrue(lines["Estado"].eq("GTD · condicionada a jugar").all())
@@ -326,7 +328,8 @@ class RosterHistoryTests(unittest.TestCase):
                 "GAME_ID": f"0027{index:06d}", "PLAYER_ID": "202",
                 "PLAYER_NAME": "Out Player", "TEAM_ABBREVIATION": "BOS",
                 "GAME_DATE": game_date, "MIN_NUM": 25,
-                "PTS": 12, "AST": 3, "REB": 4, "BLK": 1,
+                "PTS": 12, "AST": 3, "REB": 4, "BLK": 1, "STL": 1,
+                "FGM": 5, "FG3M": 1, "FTM": 1, "TOV": 2, "OREB": 1, "DREB": 3,
             })
         status = pd.DataFrame([{
             "PLAYER_ID": "202", "PLAYER_NAME": "Out Player",
