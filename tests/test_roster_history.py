@@ -19,10 +19,73 @@ class RosterHistoryTests(unittest.TestCase):
     def test_unvalidated_player_probability_is_shrunk_toward_fifty(self):
         import numpy as np
 
-        adjusted, label = _calibrate_player_probability(0.80, "PTS", {}, 6.0)
+        adjusted, label, adjustment_weight = _calibrate_player_probability(0.80, "PTS", {}, 6.0)
         self.assertGreater(adjusted, 0.50)
         self.assertLess(adjusted, 0.80)
         self.assertIn("Conservadora", label)
+        self.assertGreater(adjustment_weight, 0.0)
+        self.assertLess(adjustment_weight, 100.0)
+
+    def test_validated_player_calibration_is_damped_by_player_evidence(self):
+        class _FixedProbabilityModel:
+            def predict_proba(self, frame):
+                return np.tile(np.array([[0.20, 0.80]]), (len(frame), 1))
+
+        calibrators = {"PTS": _FixedProbabilityModel()}
+        diagnostics = {"PTS": {"Muestras": 1000, "Mejora Brier": 0.01}}
+        high = _calibrate_player_probability(
+            0.60, "PTS", calibrators, 12.0, diagnostics, role_shift=False
+        )
+        low = _calibrate_player_probability(
+            0.60, "PTS", calibrators, 3.0, diagnostics, role_shift=True
+        )
+        self.assertGreater(high[0], 0.60)
+        self.assertLess(high[0], 0.80)
+        self.assertGreater(high[2], low[2])
+        self.assertGreater(high[0], low[0])
+        self.assertIn("ponderado", high[1])
+
+    def test_player_prop_uses_stat_specific_effective_sample_size(self):
+        from datetime import timedelta
+
+        rows = []
+        start = date(2026, 11, 1)
+        for i in range(10):
+            rows.append({
+                "GAME_ID": f"00{i:08d}",
+                "PLAYER_ID": "202",
+                "PLAYER_NAME": "Sample Player",
+                "TEAM_ABBREVIATION": "BOS",
+                "GAME_DATE": (start + timedelta(days=i * 2)).isoformat(),
+                "MIN_NUM": 30.0 + float(i % 3),
+                "PTS": 15.0 + float(i % 5),
+                "AST": np.nan if i < 4 else 4.0 + float(i % 3),
+                "REB": 5.0 + float(i % 4),
+                "BLK": float(i % 2),
+                "STL": 1.0 + float(i % 2),
+                "FG3M": 2.0 + float(i % 3),
+                "FGM": 7.0 + float(i % 4),
+                "FTM": 2.0 + float(i % 3),
+                "TOV": 2.0 + float(i % 2),
+                "OREB": 1.0 + float(i % 2),
+                "DREB": 4.0 + float(i % 3),
+            })
+        lines, _, _ = build_player_prop_lines(
+            pd.DataFrame(rows), "BOS", date(2026, 12, 1), n_simulations=2000, seed=17
+        )
+        points = lines.loc[lines["Estadística"].eq("Puntos")]
+        assists = lines.loc[lines["Estadística"].eq("Asistencias")]
+        pra = lines.loc[lines["Estadística"].eq("Puntos + Rebotes + Asistencias")]
+        self.assertFalse(points.empty)
+        self.assertFalse(assists.empty)
+        self.assertFalse(pra.empty)
+        points_n = float(points.iloc[0]["Muestra efectiva"])
+        assists_n = float(assists.iloc[0]["Muestra efectiva"])
+        self.assertGreater(points_n, assists_n)
+        self.assertEqual(int(assists.iloc[0]["Muestra (PJ)"]), 6)
+        self.assertEqual(int(pra.iloc[0]["Muestra (PJ)"]), 6)
+        self.assertGreaterEqual(float(assists.iloc[0]["Peso del ajuste (%)"]), 0.0)
+        self.assertLessEqual(float(assists.iloc[0]["Peso del ajuste (%)"]), 100.0)
 
     def test_player_prop_percentages_are_complementary_and_show_effective_sample(self):
         from datetime import timedelta
