@@ -2706,7 +2706,7 @@ if data_ready:
             st.caption(
                 "El análisis ahora genera candidatos para puntos, rebotes, rebotes ofensivos/defensivos, asistencias, "
                 "triples, pérdidas, tapones, tiros libres, tiros de campo y faltas. Las líneas son referencias del modelo, "
-                "no líneas de GanamosVIP/Azar247. Un candidato solo se marca como tal cuando existe calibrador para ese mercado "
+                "no líneas de GanamosVIP/Azar247. Un candidato solo se marca como tal cuando la calibración histórica o el ajuste conservador mejora el Brier en el bloque reservado "
                 "y la probabilidad estimada alcanza el umbral interno; para demostrar valor hay que introducir la línea y cuota reales "
                 "en la Calculadora +EV."
             )
