@@ -97,6 +97,25 @@ class AdvancedModelingTests(unittest.TestCase):
         self.assertAlmostEqual(win + push + loss, 1.0, places=8)
         self.assertAlmostEqual(push, 0.08, places=8)
 
+    def test_uncalibrated_probabilities_shrink_using_historical_sample_size(self):
+        raw_win, raw_push, raw_loss = 0.80, 0.0, 0.20
+        win, push, loss = calibrate_settlement_probabilities(
+            {}, "new_market", raw_win, raw_push, raw_loss,
+            higher_is_win=True, effective_sample_size=40,
+        )
+        self.assertLess(win, raw_win)
+        self.assertGreater(win, 0.50)
+        self.assertAlmostEqual(win + push + loss, 1.0, places=8)
+
+    def test_uncalibrated_under_probability_shrinks_symmetrically(self):
+        under, push, over = calibrate_settlement_probabilities(
+            {}, "new_market", 0.80, 0.0, 0.20,
+            higher_is_win=False, effective_sample_size=40,
+        )
+        self.assertLess(under, 0.80)
+        self.assertGreater(under, 0.50)
+        self.assertAlmostEqual(under + push + over, 1.0, places=8)
+
     def test_joint_residual_sampling_keeps_each_game_row_together(self):
         independent = np.array([[1, 10], [2, 20], [3, 30], [4, 40]], dtype=float)
         pace = np.array([0.1, 0.2, 0.3, 0.4])
