@@ -1,6 +1,8 @@
 import unittest
 from datetime import date
 
+import numpy as np
+
 import pandas as pd
 
 from nba_roster import (current_team_player_history, filter_injury_rows_for_team,
