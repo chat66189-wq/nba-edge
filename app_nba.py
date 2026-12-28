@@ -1990,7 +1990,11 @@ def build_best_picks_by_game(predictions: List[dict]) -> Dict[str, List[dict]]:
                 "Línea modelo": line,
                 "Probabilidad (%)": float(probability) * 100.0,
                 "Base": basis,
-                "Estado": "Candidato destacado" if probability >= 0.58 else "Sin ventaja clara",
+                "Estado": (
+                    "Candidato destacado · calibrado" if calibrated and probability >= 0.58
+                    else "Sin ventaja clara" if calibrated
+                    else "Exploratorio · probabilidad conservadora"
+                ),
             }
             current = candidates.get(category)
             if current is None or row["Probabilidad (%)"] > current["Probabilidad (%)"]:
@@ -2077,20 +2081,29 @@ def build_best_picks_by_game(predictions: List[dict]) -> Dict[str, List[dict]]:
                 rows = player_lines.loc[player_lines["Estadística"].eq(stat_label)].copy()
                 if rows.empty:
                     continue
+                # Comparar jugadores en la línea central del modelo, no en la línea
+                # extrema con el porcentaje más alto (que suele ser trivial).
+                rows["__target_line"] = rows["Proyección"].map(half_point_line)
+                rows["__line_distance"] = (rows["Línea"] - rows["__target_line"]).abs()
                 rows["__best_probability"] = rows[["Más (%)", "Menos (%)"]].max(axis=1)
                 rows["__side"] = np.where(rows["Más (%)"] >= rows["Menos (%)"], "MÁS", "MENOS")
-                best = rows.sort_values("__best_probability", ascending=False).iloc[0]
+                best = rows.sort_values(
+                    ["__line_distance", "__best_probability"], ascending=[True, False]
+                ).iloc[0]
                 selection = (
                     f"{best['__side']} · {best['Jugador']} ({best['Equipo']})"
                 )
                 status = str(best.get("Estado", "Activo"))
-                if status.upper() == "GTD":
+                is_gtd = "GTD" in status.upper()
+                if is_gtd:
                     selection += " · GTD"
+                calibrated = "Histórica" in str(best.get("Calibración", ""))
                 add_candidate(
                     category, selection, f"{float(best['Línea']):.1f}",
                     float(best["__best_probability"]) / 100.0,
-                    "Remuestreo individual; condicionado a jugar" if status.upper() == "GTD"
-                    else "Remuestreo de los últimos partidos",
+                    "Prop individual calibrada con historial" if calibrated
+                    else "Prop individual con ajuste conservador",
+                    calibrated=calibrated,
                 )
 
         result[matchup] = sorted(
@@ -2488,10 +2501,9 @@ if data_ready:
 
             st.subheader("Mercados individuales · jugadores")
             st.caption(
-                "Porcentajes empíricos calculados con remuestreo ponderado de hasta los últimos 15 partidos de cada jugador, "
-                "minutos recientes y un ajuste defensivo limitado del rival. Incluye puntos, asistencias, rebotes, tapones, robos, dobles, triples, tiros de campo, tiros libres, pérdidas y combinadas. Las líneas .5 son consecutivas entre P10 y P90. "
-                "GTD = porcentaje condicionado a que el jugador participe; OUT no recibe mercados. "
-                "Estos porcentajes individuales todavía no tienen calibración histórica propia y no prueban valor +EV."
+                "Distribuciones basadas en hasta los últimos 15 partidos del jugador y minutos recientes. Cuando la validación cronológica demuestra una mejora del Brier, se aplica calibración histórica global por mercado; si no, el porcentaje se contrae conservadoramente hacia 50%. "
+                "Se muestran la muestra efectiva y el método de calibración. Las líneas .5 son referencias del modelo, no líneas de una casa. "
+                "GTD = porcentaje condicionado a que el jugador participe; OUT no recibe mercados. Ningún porcentaje garantiza acierto ni demuestra valor +EV."
             )
             player_market_names = ["Resultado", "Puntos", "Asistencias", "Rebotes", "Tapones", "Robos", "Dobles anotados", "Triples anotados", "Tiros de campo anotados", "Tiros libres anotados", "Pérdidas", "Rebotes ofensivos", "Rebotes defensivos", "Puntos + Rebotes + Asistencias", "Puntos + Rebotes", "Puntos + Asistencias", "Rebotes + Asistencias", "Robos + Tapones"]
             player_market_tabs = st.tabs(player_market_names)
@@ -2552,6 +2564,7 @@ if data_ready:
                                         "Más (%)": st.column_config.NumberColumn(format="%.1f%%"),
                                         "Menos (%)": st.column_config.NumberColumn(format="%.1f%%"),
                                         "Ajuste rival (%)": st.column_config.NumberColumn(format="%.1f%%"),
+                                        "Muestra efectiva": st.column_config.NumberColumn(format="%.1f"),
                                     },
                                 )
                     if not has_player_data:
@@ -2561,9 +2574,9 @@ if data_ready:
 
             st.subheader("Mejores picks por partido · selección automática por mercado")
             st.caption(
-                "Se muestra un único candidato con la mayor probabilidad estimada dentro de cada mercado y partido. "
-                "Las líneas son referencias del modelo, no cuotas ni líneas reales de una casa. "
-                "En jugadores, los porcentajes son empíricos y los GTD están condicionados a que participen."
+                "Se muestra un candidato por mercado. En props de jugadores se compara la línea .5 más cercana a su proyección, no líneas extremas elegidas solo por ofrecer porcentajes altos. "
+                "Las probabilidades de jugadores usan calibración histórica cuando mejora el Brier fuera de muestra; en los demás casos se aplica un ajuste conservador. "
+                "Las líneas son referencias del modelo, no cuotas ni líneas reales de una casa. GTD está condicionado a que el jugador participe."
             )
             best_picks_by_game = build_best_picks_by_game(predictions)
             for matchup, picks in best_picks_by_game.items():
