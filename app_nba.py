@@ -2143,6 +2143,15 @@ def build_best_picks_by_game(predictions: List[dict]) -> Dict[str, List[dict]]:
                 rows = player_lines.loc[player_lines["Estadística"].eq(stat_label)].copy()
                 if rows.empty:
                     continue
+                # La selección automática exige al menos cinco apariciones recientes
+                # y excluye GTD; los demás mercados siguen visibles en la tabla completa.
+                rows["Muestra (PJ)"] = pd.to_numeric(rows["Muestra (PJ)"], errors="coerce")
+                rows = rows.loc[
+                    rows["Muestra (PJ)"].ge(5)
+                    & ~rows["Estado"].astype(str).str.contains("GTD", case=False, na=False)
+                ].copy()
+                if rows.empty:
+                    continue
                 # Comparar jugadores en la línea central del modelo, no en la línea
                 # extrema con el porcentaje más alto (que suele ser trivial).
                 rows["__target_line"] = rows["Proyección"].map(half_point_line)
