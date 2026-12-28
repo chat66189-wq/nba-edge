@@ -534,7 +534,7 @@ def _calibrate_player_probability(
         return float(np.clip(calibrated, 0.001, 0.999)), "Histórica (Brier fuera de muestra)"
     # Sin evidencia suficiente para calibrar, se aplica contracción beta hacia 50%.
     n_eff = max(1.0, float(effective_sample_size))
-    prior_strength = 3.0
+    prior_strength = 5.0
     conservative = (raw * n_eff + 0.5 * prior_strength) / (n_eff + prior_strength)
     return float(np.clip(conservative, 0.001, 0.999)), "Conservadora (muestra limitada)"
 
