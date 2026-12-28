@@ -9,10 +9,56 @@ from nba_roster import (current_team_player_history, filter_injury_rows_for_team
                         has_valid_visible_player_stats, half_point_line, format_signed_half_line,
                         format_matchup_handicap_lines, normalize_player_name, absence_impact_profile,
                         append_report_only_absences, format_recommended_total_line,
-                        build_player_prop_lines)
+                        build_player_prop_lines, _calibrate_player_probability)
 
 
 class RosterHistoryTests(unittest.TestCase):
+    def test_unvalidated_player_probability_is_shrunk_toward_fifty(self):
+        import numpy as np
+
+        adjusted, label = _calibrate_player_probability(0.80, "PTS", {}, 6.0)
+        self.assertGreater(adjusted, 0.50)
+        self.assertLess(adjusted, 0.80)
+        self.assertIn("Conservadora", label)
+
+    def test_player_prop_percentages_are_complementary_and_show_effective_sample(self):
+        from datetime import timedelta
+
+        rows = []
+        start = date(2026, 11, 1)
+        for i, (minutes, points) in enumerate([
+            (30, 18), (32, 22), (28, 15), (34, 25), (31, 20), (29, 17), (33, 23)
+        ]):
+            rows.append({
+                "GAME_ID": f"00{i:08d}",
+                "PLAYER_ID": "101",
+                "PLAYER_NAME": "Test Player",
+                "TEAM_ABBREVIATION": "LAL",
+                "GAME_DATE": (start + timedelta(days=i * 2)).isoformat(),
+                "MIN_NUM": float(minutes),
+                "PTS": float(points),
+                "AST": float(4 + (i % 3)),
+                "REB": float(5 + (i % 4)),
+                "BLK": float(i % 2),
+                "STL": float(1 + (i % 2)),
+                "FG3M": float(2 + (i % 3)),
+                "FGM": float(7 + (i % 4)),
+                "FTM": float(2 + (i % 3)),
+                "TOV": float(2 + (i % 2)),
+                "OREB": float(1 + (i % 2)),
+                "DREB": float(4 + (i % 3)),
+            })
+        lines, excluded, missing = build_player_prop_lines(
+            pd.DataFrame(rows), "LAL", date(2026, 12, 20), n_simulations=2000, seed=7
+        )
+        self.assertFalse(lines.empty)
+        points = lines.loc[lines["Estadística"] == "Puntos"]
+        self.assertFalse(points.empty)
+        sums = points["Más (%)"] + points["Menos (%)"]
+        self.assertTrue(np.allclose(sums.to_numpy(float), 100.0, atol=1e-6))
+        self.assertTrue(points["Muestra efectiva"].gt(0).all())
+        self.assertTrue(points["Calibración"].notna().all())
+
     def test_older_cache_uses_its_own_latest_date_as_lookback_anchor(self):
         rows = pd.DataFrame([
             {"PLAYER_ID": "1", "PLAYER_NAME": "Laker One", "TEAM_ABBREVIATION": "LAL",
