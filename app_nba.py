@@ -1672,9 +1672,13 @@ def predict_match(
     away_means["PTS"] = points_from_boxscore_means(away_means["FG2M"], away_means["FG3M"], away_means["FTM"])
     # Calibrar sobre el margen ya ajustado por las bajas, no sobre la línea base sin lesiones.
     calibration_sample_size = int(len(engine.residuals.independent))
+    has_margin_adjustment = (
+        "margin" in engine.calibrator or "margin" in engine.probability_shrink_keys
+    )
     calibrated_win, _, _ = calibrate_settlement_probabilities(
         engine.calibrator, "margin", raw_win, 0.0, 1.0 - raw_win,
-        higher_is_win=True, effective_sample_size=calibration_sample_size,
+        higher_is_win=True,
+        effective_sample_size=calibration_sample_size if has_margin_adjustment else None,
     )
     sim_summary = simulation_summary(sims)
     model_weights = {
@@ -1693,6 +1697,7 @@ def predict_match(
         "home_prediction": home_means, "away_prediction": away_means, "total_prediction": total_means,
         "home_win_prob": calibrated_win, "away_win_prob": 1.0 - calibrated_win,
         "calibration_sample_size": calibration_sample_size,
+        "probability_shrink_keys": sorted(engine.probability_shrink_keys),
         "regulation_home_win_prob": float(sims["regulation_home_win_probability"]),
         "regulation_draw_prob": float(sims["regulation_draw_probability"]),
         "regulation_away_win_prob": float(sims["regulation_away_win_probability"]),
@@ -1730,6 +1735,19 @@ def _probability_calibration_key(stat: str, scope: str) -> str:
     return f"stat_{'total' if scope == 'total' else 'team'}_{stat}"
 
 
+def _effective_probability_sample(prediction: dict, market_key: str) -> Optional[float]:
+    """Return historical sample size only when this market earned an adjustment in backtest."""
+    calibrators = prediction.get("probability_calibrators", {}) or {}
+    shrink_keys = set(prediction.get("probability_shrink_keys", []))
+    if market_key in calibrators or market_key in shrink_keys:
+        value = prediction.get("calibration_sample_size")
+        try:
+            return float(value) if value is not None else None
+        except (TypeError, ValueError):
+            return None
+    return None
+
+
 def evaluate_value(
     prediction: dict, market: str, odds: float, side: str, line: Optional[float] = None,
     stat: str = "PTS", team: str = "total", bankroll: float = 100.0,
@@ -1762,7 +1780,9 @@ def evaluate_value(
             prediction.get("probability_calibrators", {}),
             _probability_calibration_key(stat, team),
             p_win, p_push, p_loss, higher_is_win=(side == "over"),
-            effective_sample_size=prediction.get("calibration_sample_size"),
+            effective_sample_size=_effective_probability_sample(
+                prediction, _probability_calibration_key(stat, team)
+            ),
         )
     elif market == "spread":
         if line is None:
@@ -1773,7 +1793,7 @@ def evaluate_value(
         p_win, p_push, p_loss = calibrate_settlement_probabilities(
             prediction.get("probability_calibrators", {}), "margin",
             p_win, p_push, p_loss, higher_is_win=(side == "home"),
-            effective_sample_size=prediction.get("calibration_sample_size"),
+            effective_sample_size=_effective_probability_sample(prediction, "margin"),
         )
     elif market == "parity":
         total = np.asarray(sims["total_points"]).astype(int)
@@ -2220,7 +2240,7 @@ def build_best_picks_by_game(predictions: List[dict]) -> Dict[str, List[dict]]:
                 pick = best_over_under_pick(
                     values, float(projected),
                     prediction.get("probability_calibrators", {}), calibration_key,
-                    effective_sample_size=prediction.get("calibration_sample_size"),
+                    effective_sample_size=_effective_probability_sample(prediction, calibration_key),
                 )
                 if category == "Total de puntos del partido":
                     selection = f"{pick['label']} total"
@@ -2629,7 +2649,7 @@ if data_ready:
                         recommendation = best_over_under_pick(
                             values, float(projected_mean),
                             p.get("probability_calibrators", {}), calibration_key,
-                            effective_sample_size=p.get("calibration_sample_size"),
+                            effective_sample_size=_effective_probability_sample(p, calibration_key),
                         )
                     except Exception as pick_error:
                         LOGGER.warning("No se pudo generar Más/Menos para %s: %s", market_name, pick_error)
@@ -3118,7 +3138,7 @@ if data_ready:
                              "RMSE": st.column_config.NumberColumn(format="%.2f"),
                              "Brier": st.column_config.NumberColumn(format="%.3f"),
                              "Brier sin calibrar": st.column_config.NumberColumn(format="%.3f"),
-                             "Brier calibrado": st.column_config.NumberColumn(format="%.3f"),
+                             "Brier ajustado": st.column_config.NumberColumn(format="%.3f"),
                              "Log-Loss": st.column_config.NumberColumn(format="%.3f"),
                          })
             st.caption(
