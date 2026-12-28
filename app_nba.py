@@ -2668,11 +2668,18 @@ if data_ready:
                         continue
                     probability = float(recommendation["p_win"])
                     calibrated = calibration_key in p.get("probability_calibrators", {})
+                    shrink_validated = calibration_key in set(p.get("probability_shrink_keys", []))
+                    has_validated_adjustment = calibrated or shrink_validated
                     status = (
                         "Candidato · falta línea/cuota"
-                        if calibrated and probability >= 0.58
-                        else "Sin ventaja clara" if calibrated
-                        else "Exploratorio · ajuste conservador por muestra"
+                        if has_validated_adjustment and probability >= 0.58
+                        else "Sin ventaja clara" if has_validated_adjustment
+                        else "Exploratorio · sin ajuste validado"
+                    )
+                    adjustment_label = (
+                        "Calibración histórica" if calibrated
+                        else "Ajuste conservador validado" if shrink_validated
+                        else "Sin ajuste validado"
                     )
                     stat_pick_rows.append({
                         "Partido": f"{p['home_name']} vs. {p['away_name']}",
@@ -2680,7 +2687,7 @@ if data_ready:
                         "Selección": recommendation["label"],
                         "Línea modelo (.5)": float(recommendation["line"]),
                         "Probabilidad estimada (%)": probability * 100.0,
-                        "Calibración": "Validada" if calibrated else "No disponible",
+                        "Ajuste": adjustment_label,
                         "Estado": status,
                     })
             if stat_pick_rows:
@@ -3137,7 +3144,7 @@ if data_ready:
     # -------------------------------------------------------------------------
     with tab_audit:
         st.subheader("Auditoría temporal fuera de muestra")
-        st.markdown("El historial se ordena cronológicamente: 70% inicial para entrenar, 10% siguiente para calibrar residuos y estimar OT, y último 20% como test independiente. Ese último bloque no participa en el ajuste ni en la calibración; todas las métricas se calculan sobre ese 20%.")
+        st.markdown("El historial se ordena cronológicamente: 70% inicial para entrenar, 10% siguiente para calibrar residuos y estimar OT, y último 20% reservado sin participar en el entrenamiento. Ese bloque se usa para elegir entre calibración, ajuste conservador o probabilidad original; sus métricas sirven para seleccionar el método, no equivalen a una auditoría externa completamente independiente.")
         bt = engine.backtest
         if bt.empty:
             st.warning("No se pudo construir el backtest. Se necesita una muestra temporal más amplia.")
@@ -3173,7 +3180,7 @@ if data_ready:
             with st.expander("Interpretación y límites del backtest"):
                 st.markdown("""
 - **MAE/RMSE:** error de proyección en unidades del mercado.
-- **Brier/Log-Loss:** ahora evalúan probabilidades calibradas en el bloque final reservado; las líneas se generan sobre la distribución estimada, no son cuotas históricas de la casa.
+- **Brier/Log-Loss:** comparan la probabilidad original, la calibración y el ajuste conservador en el bloque cronológico reservado. Se selecciona el método con mejor Brier; ese bloque participa en la selección y no debe considerarse una auditoría externa definitiva.
 - **Hándicap:** se evalúa el margen a línea 0 como proxy. No se dispone de líneas históricas de mercado para medir CLV ni rentabilidad real de spreads.
 - **OT:** las estadísticas de partidos con prórroga se separan aproximadamente por minutos de equipo (240 frente a 265, 290, etc.). No equivale a reconstruir cada evento de los periodos extra.
 - **Lesiones históricas:** este backtest no reconstruye reportes históricos de lesiones prepartido; los ajustes de lesiones solo se aplican en la predicción actual.
