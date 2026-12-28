@@ -1190,7 +1190,10 @@ def calculate_backtest(
         pred_margin = float(np.mean(sim["margin"]))
         pred_total_pts = float(np.mean(sim["total_points"]))
         p_ml_raw = float(np.mean(np.asarray(sim["margin"]) > 0))
-        p_ml = calibrate_probability(calibrators, "margin", p_ml_raw)
+        p_ml, _, _ = calibrate_settlement_probabilities(
+            calibrators, "margin", p_ml_raw, 0.0, 1.0 - p_ml_raw,
+            higher_is_win=True, effective_sample_size=len(bundle.independent),
+        )
         y_ml = int(actual_margin > 0)
 
         all_actual["margin"].append(actual_margin)
@@ -1205,7 +1208,10 @@ def calculate_backtest(
         event_p_raw["spread"].append(p_ml_raw)
 
         p_over_total_raw = float(np.mean(sim["total_points"] > pred_total_pts))
-        p_over_total = calibrate_probability(calibrators, "total_pts", p_over_total_raw)
+        p_over_total, _, _ = calibrate_settlement_probabilities(
+            calibrators, "total_pts", p_over_total_raw, 0.0, 1.0 - p_over_total_raw,
+            higher_is_win=True, effective_sample_size=len(bundle.independent),
+        )
         event_y["total_pts"].append(int(actual_total_pts > pred_total_pts))
         event_p["total_pts"].append(p_over_total)
         event_p_raw["total_pts"].append(p_over_total_raw)
@@ -1216,7 +1222,10 @@ def calculate_backtest(
             all_actual["team_pts"].append(actual_pts)
             all_pred["team_pts"].append(pred_pts)
             p_over_raw = float(np.mean(sim[side.lower()]["PTS"] > pred_pts))
-            p_over = calibrate_probability(calibrators, "team_pts", p_over_raw)
+            p_over, _, _ = calibrate_settlement_probabilities(
+                calibrators, "team_pts", p_over_raw, 0.0, 1.0 - p_over_raw,
+                higher_is_win=True, effective_sample_size=len(bundle.independent),
+            )
             event_y["team_pts"].append(int(actual_pts > pred_pts))
             event_p["team_pts"].append(p_over)
             event_p_raw["team_pts"].append(p_over_raw)
@@ -1228,9 +1237,11 @@ def calculate_backtest(
             all_pred[stat].append(predicted)
             raw_over = float(np.mean(sim["total"][stat] > predicted))
             event_y[f"stat_total_{stat}"].append(int(actual > predicted))
-            event_p[f"stat_total_{stat}"].append(
-                calibrate_probability(calibrators, f"stat_total_{stat}", raw_over)
+            calibrated_over, _, _ = calibrate_settlement_probabilities(
+                calibrators, f"stat_total_{stat}", raw_over, 0.0, 1.0 - raw_over,
+                higher_is_win=True, effective_sample_size=len(bundle.independent),
             )
+            event_p[f"stat_total_{stat}"].append(calibrated_over)
             event_p_raw[f"stat_total_{stat}"].append(raw_over)
             for side in ("HOME", "AWAY"):
                 side_key = side.lower()
@@ -1241,9 +1252,11 @@ def calculate_backtest(
                 team_predicted[stat].append(predicted_side)
                 raw_side_over = float(np.mean(simulated_side > predicted_side))
                 event_y[f"stat_team_{stat}"].append(int(actual_side > predicted_side))
-                event_p[f"stat_team_{stat}"].append(
-                    calibrate_probability(calibrators, f"stat_team_{stat}", raw_side_over)
+                calibrated_side_over, _, _ = calibrate_settlement_probabilities(
+                    calibrators, f"stat_team_{stat}", raw_side_over, 0.0, 1.0 - raw_side_over,
+                    higher_is_win=True, effective_sample_size=len(bundle.independent),
                 )
+                event_p[f"stat_team_{stat}"].append(calibrated_side_over)
                 event_p_raw[f"stat_team_{stat}"].append(raw_side_over)
 
     records = []
@@ -1265,7 +1278,7 @@ def calculate_backtest(
             "Log-Loss": calibrated_ll if calibration_improves else raw_ll,
             "Brier sin calibrar": raw_brier,
             "Brier calibrado": calibrated_brier,
-            "Calibración": "Mejora fuera de muestra" if calibration_improves else "No mejora / sin evidencia",
+            "Ajuste probabilístico": "Mejora fuera de muestra" if calibration_improves else "No mejora / sin evidencia",
         }
 
     for label, actual_key, event_key in base_metrics:
@@ -1364,7 +1377,7 @@ def fit_engine(rows: pd.DataFrame, day: date) -> NBAEngine:
     if not backtest.empty and "Calibración" in backtest.columns:
         for _, metric_row in backtest.iterrows():
             market_key = market_calibration_keys.get(str(metric_row.get("Mercado", "")))
-            if market_key and str(metric_row.get("Calibración", "")) != "Mejora fuera de muestra":
+            if market_key and str(metric_row.get("Ajuste probabilístico", "")) != "Mejora fuera de muestra":
                 calibrator.pop(market_key, None)
 
     # Modelo de producción reentrenado con toda la información previa a la fecha analizada.
@@ -3084,8 +3097,9 @@ if data_ready:
                              "Log-Loss": st.column_config.NumberColumn(format="%.3f"),
                          })
             st.caption(
-                "El calibrador solo se utiliza en producción cuando reduce el Brier al menos 0.001 "
-                "en el bloque cronológico reservado. Si no mejora, el modelo conserva la probabilidad sin calibrar."
+                "Se muestra el Brier del porcentaje final utilizado por la app: calibración histórica cuando mejora "
+                "fuera de muestra; en mercados sin calibrador válido, ajuste conservador hacia 50% según el tamaño "
+                "del conjunto de residuos históricos. Menor Brier indica mejor calidad probabilística."
             )
             chart_df = bt.melt(id_vars="Mercado", value_vars=["MAE", "RMSE"], var_name="Métrica", value_name="Error")
             fig = px.bar(chart_df, x="Mercado", y="Error", color="Métrica", barmode="group",
