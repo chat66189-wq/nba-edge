@@ -8,6 +8,7 @@ from typing import Tuple
 
 import numpy as np
 import pandas as pd
+from sklearn.linear_model import LogisticRegression
 
 
 TEAM_CODE_ALIASES = {
@@ -261,6 +262,283 @@ def half_point_line(value: float) -> float:
     return float(math.floor(number) + 0.5)
 
 
+
+_PLAYER_PROP_CALIBRATION_CACHE: dict[tuple, tuple[dict, dict]] = {}
+_PLAYER_PROP_CALIBRATION_BASE_STATS = (
+    "PTS", "AST", "REB", "BLK", "STL", "FG3M", "FGM", "FTM",
+    "TOV", "OREB", "DREB",
+)
+_PLAYER_PROP_CALIBRATION_COMBOS = {
+    "PRA": ("PTS", "REB", "AST"),
+    "PR": ("PTS", "REB"),
+    "PA": ("PTS", "AST"),
+    "RA": ("REB", "AST"),
+    "SB": ("STL", "BLK"),
+}
+
+
+def _player_prop_logit(probability: float) -> float:
+    p = float(np.clip(probability, 0.002, 0.998))
+    return float(np.log(p / (1.0 - p)))
+
+
+def _weighted_quantile(values: np.ndarray, weights: np.ndarray, quantile: float) -> float:
+    values = np.asarray(values, dtype=float)
+    weights = np.asarray(weights, dtype=float)
+    valid = np.isfinite(values) & np.isfinite(weights) & (weights > 0)
+    values, weights = values[valid], weights[valid]
+    if not len(values):
+        return float("nan")
+    order = np.argsort(values)
+    values, weights = values[order], weights[order]
+    cumulative = np.cumsum(weights) / np.sum(weights)
+    return float(np.interp(float(np.clip(quantile, 0.0, 1.0)), cumulative, values))
+
+
+def _fit_player_prop_calibrators(
+    player_rows: pd.DataFrame | None, day: date,
+) -> tuple[dict[str, LogisticRegression], dict[str, dict]]:
+    """Calibración global de props con pronósticos históricos estrictamente prepartido.
+
+    Para cada aparición histórica se reconstruye una distribución usando solo los
+    15 partidos anteriores del jugador. Se evalúa el calibrador en el último 20%
+    cronológico y solo se conserva si mejora el Brier fuera de muestra.
+    """
+    empty: tuple[dict[str, LogisticRegression], dict[str, dict]] = ({}, {})
+    required = {"GAME_DATE", "PLAYER_ID"}
+    if player_rows is None or player_rows.empty or not required.issubset(player_rows.columns):
+        return empty
+
+    max_date = pd.to_datetime(player_rows["GAME_DATE"], errors="coerce").max()
+    cache_key = (
+        len(player_rows), str(pd.Timestamp(max_date).date()) if pd.notna(max_date) else "",
+        str(day), str(player_rows["PLAYER_ID"].nunique()),
+    )
+    if cache_key in _PLAYER_PROP_CALIBRATION_CACHE:
+        return _PLAYER_PROP_CALIBRATION_CACHE[cache_key]
+
+    history = player_rows.copy()
+    history["GAME_DATE"] = pd.to_datetime(history["GAME_DATE"], errors="coerce").dt.normalize()
+    if "MIN_NUM" not in history.columns:
+        history["MIN_NUM"] = pd.to_numeric(history.get("MIN", np.nan), errors="coerce")
+    history["MIN_NUM"] = pd.to_numeric(history["MIN_NUM"], errors="coerce")
+    history["PLAYER_ID"] = history["PLAYER_ID"].astype(str).str.strip()
+    season_start_year = day.year if day.month >= 7 else day.year - 1
+    season_start = pd.Timestamp(year=season_start_year, month=7, day=1)
+    history = history.loc[
+        history["GAME_DATE"].notna()
+        & (history["GAME_DATE"] >= season_start)
+        & (history["GAME_DATE"] < pd.Timestamp(day))
+        & history["PLAYER_ID"].ne("")
+        & history["PLAYER_ID"].ne("nan")
+        & history["MIN_NUM"].gt(0)
+    ].copy()
+    if len(history) < 500:
+        return empty
+
+    for stat in _PLAYER_PROP_CALIBRATION_BASE_STATS:
+        if stat not in history.columns:
+            history[stat] = np.nan
+        history[stat] = pd.to_numeric(history[stat], errors="coerce")
+    history = history.sort_values(
+        ["PLAYER_ID", "GAME_DATE", "GAME_ID"] if "GAME_ID" in history.columns
+        else ["PLAYER_ID", "GAME_DATE"]
+    )
+
+    examples: dict[str, list[tuple[pd.Timestamp, float, int, float]]] = {}
+    quantiles = (0.10, 0.25, 0.50, 0.75, 0.90)
+
+    for _, player in history.groupby("PLAYER_ID", sort=False):
+        player = player.reset_index(drop=True)
+        if len(player) < 6:
+            continue
+        for position in range(5, len(player)):
+            prior = player.iloc[max(0, position - 15):position].copy()
+            target = player.iloc[position]
+            prior_minutes = pd.to_numeric(prior["MIN_NUM"], errors="coerce").to_numpy(float)
+            valid_minutes = np.isfinite(prior_minutes) & (prior_minutes > 0)
+            if int(valid_minutes.sum()) < 5:
+                continue
+
+            recency = np.arange(len(prior) - 1, -1, -1, dtype=float)
+            base_weights = np.power(0.5, recency / 6.0)
+            base_weights = base_weights / base_weights.sum()
+            distributions: dict[str, tuple[np.ndarray, np.ndarray]] = {}
+
+            for stat in _PLAYER_PROP_CALIBRATION_BASE_STATS:
+                observed = pd.to_numeric(prior[stat], errors="coerce").to_numpy(float)
+                valid = valid_minutes & np.isfinite(observed)
+                if int(valid.sum()) < max(3, int(np.ceil(len(prior) * 0.60))):
+                    continue
+                weights = base_weights[valid]
+                weights = weights / weights.sum()
+                mins = prior_minutes[valid]
+                expected_minutes = float(np.dot(weights, mins))
+                scenario_minutes = np.clip(
+                    expected_minutes + 0.85 * (mins - expected_minutes), 0.0, 55.0
+                )
+                rates = np.maximum(observed[valid], 0.0) / mins
+                scenarios = np.rint(np.maximum(0.0, rates * scenario_minutes))
+                distributions[stat] = (scenarios.astype(float), weights)
+
+            actual_values: dict[str, float] = {}
+            for stat in _PLAYER_PROP_CALIBRATION_BASE_STATS:
+                value = pd.to_numeric(pd.Series([target.get(stat, np.nan)]), errors="coerce").iloc[0]
+                if pd.notna(value) and np.isfinite(value):
+                    actual_values[stat] = max(0.0, float(value))
+            if "FGM" in actual_values and "FG3M" in actual_values:
+                actual_values["FG2M"] = max(0.0, actual_values["FGM"] - actual_values["FG3M"])
+
+            # Para combinadas se usan escenarios emparejados de los mismos partidos;
+            # si falta una estadística, se omite esa combinada en lugar de imputar cero.
+            for combo, components in _PLAYER_PROP_CALIBRATION_COMBOS.items():
+                common = valid_minutes.copy()
+                for component in components:
+                    if component not in prior.columns:
+                        common[:] = False
+                        break
+                    values = pd.to_numeric(prior[component], errors="coerce").to_numpy(float)
+                    common &= np.isfinite(values)
+                if int(common.sum()) < max(5, int(np.ceil(len(prior) * 0.60))):
+                    continue
+                weights = base_weights[common]
+                weights = weights / weights.sum()
+                mins = prior_minutes[common]
+                expected_minutes = float(np.dot(weights, mins))
+                scenario_minutes = np.clip(
+                    expected_minutes + 0.85 * (mins - expected_minutes), 0.0, 55.0
+                )
+                combo_scenarios = np.zeros(int(common.sum()), dtype=float)
+                actual_combo = 0.0
+                complete = True
+                for component in components:
+                    prior_values = pd.to_numeric(prior.loc[common, component], errors="coerce").to_numpy(float)
+                    target_value = actual_values.get(component)
+                    if target_value is None:
+                        complete = False
+                        break
+                    rates = np.maximum(prior_values, 0.0) / mins
+                    combo_scenarios += np.rint(np.maximum(0.0, rates * scenario_minutes))
+                    actual_combo += target_value
+                if complete:
+                    distributions[combo] = (combo_scenarios, weights)
+                    actual_values[combo] = actual_combo
+
+            # Dobles anotados también se construyen con el mismo escenario FGM/FG3M.
+            if "FGM" in prior.columns and "FG3M" in prior.columns:
+                fgm_values = pd.to_numeric(prior["FGM"], errors="coerce").to_numpy(float)
+                fg3_values = pd.to_numeric(prior["FG3M"], errors="coerce").to_numpy(float)
+                common = valid_minutes & np.isfinite(fgm_values) & np.isfinite(fg3_values)
+                if int(common.sum()) >= max(5, int(np.ceil(len(prior) * 0.60))):
+                    weights = base_weights[common]
+                    weights = weights / weights.sum()
+                    mins = prior_minutes[common]
+                    expected_minutes = float(np.dot(weights, mins))
+                    scenario_minutes = np.clip(
+                        expected_minutes + 0.85 * (mins - expected_minutes), 0.0, 55.0
+                    )
+                    fgm_scenarios = np.rint(np.maximum(0.0, fgm_values[common] / mins * scenario_minutes))
+                    fg3_scenarios = np.rint(np.maximum(0.0, fg3_values[common] / mins * scenario_minutes))
+                    distributions["FG2M"] = (np.maximum(0.0, fgm_scenarios - fg3_scenarios), weights)
+
+            target_date = pd.Timestamp(target["GAME_DATE"])
+            for stat, (scenarios, weights) in distributions.items():
+                if stat not in actual_values or not len(scenarios):
+                    continue
+                thresholds = sorted({
+                    float(np.floor(_weighted_quantile(scenarios, weights, q)) + 0.5)
+                    for q in quantiles
+                })
+                if not thresholds:
+                    continue
+                row_weight = 1.0 / len(thresholds)
+                bucket = examples.setdefault(stat, [])
+                for line in thresholds:
+                    raw_over = float(np.sum(weights[scenarios > line]))
+                    label = int(actual_values[stat] > line)
+                    bucket.append((target_date, raw_over, label, row_weight))
+
+    calibrators: dict[str, LogisticRegression] = {}
+    diagnostics: dict[str, dict] = {}
+    for stat, records in examples.items():
+        frame = pd.DataFrame(records, columns=["date", "raw", "actual", "weight"])
+        unique_dates = np.array(sorted(frame["date"].dropna().unique()))
+        if len(frame) < 350 or len(unique_dates) < 15:
+            continue
+        cutoff_index = min(len(unique_dates) - 1, max(1, int(len(unique_dates) * 0.80)))
+        cutoff = pd.Timestamp(unique_dates[cutoff_index])
+        train = frame.loc[frame["date"] < cutoff]
+        validation = frame.loc[frame["date"] >= cutoff]
+        if len(train) < 200 or len(validation) < 80 or train["actual"].nunique() < 2:
+            continue
+
+        x_train = np.log(np.clip(train["raw"].to_numpy(float), 0.002, 0.998) /
+                         (1.0 - np.clip(train["raw"].to_numpy(float), 0.002, 0.998))).reshape(-1, 1)
+        x_validation = np.log(np.clip(validation["raw"].to_numpy(float), 0.002, 0.998) /
+                              (1.0 - np.clip(validation["raw"].to_numpy(float), 0.002, 0.998))).reshape(-1, 1)
+        model = LogisticRegression(C=0.18, solver="lbfgs", max_iter=800)
+        try:
+            model.fit(
+                x_train, train["actual"].to_numpy(int),
+                sample_weight=train["weight"].to_numpy(float),
+            )
+            if float(model.coef_[0, 0]) <= 0:
+                continue
+            raw_brier = float(np.average(
+                np.square(validation["actual"].to_numpy(float) - validation["raw"].to_numpy(float)),
+                weights=validation["weight"].to_numpy(float),
+            ))
+            calibrated_validation = model.predict_proba(x_validation)[:, 1]
+            calibrated_brier = float(np.average(
+                np.square(validation["actual"].to_numpy(float) - calibrated_validation),
+                weights=validation["weight"].to_numpy(float),
+            ))
+            # Solo se usa el calibrador si mejora de forma medible datos cronológicamente posteriores.
+            if calibrated_brier > raw_brier - 0.001:
+                continue
+            all_x = np.log(np.clip(frame["raw"].to_numpy(float), 0.002, 0.998) /
+                           (1.0 - np.clip(frame["raw"].to_numpy(float), 0.002, 0.998))).reshape(-1, 1)
+            final_model = LogisticRegression(C=0.18, solver="lbfgs", max_iter=800)
+            final_model.fit(
+                all_x, frame["actual"].to_numpy(int),
+                sample_weight=frame["weight"].to_numpy(float),
+            )
+            if float(final_model.coef_[0, 0]) > 0:
+                calibrators[stat] = final_model
+                diagnostics[stat] = {
+                    "Muestras": int(len(frame)),
+                    "Brier sin calibrar": raw_brier,
+                    "Brier calibrado": calibrated_brier,
+                    "Mejora Brier": raw_brier - calibrated_brier,
+                }
+        except (ValueError, FloatingPointError):
+            continue
+
+    result = (calibrators, diagnostics)
+    _PLAYER_PROP_CALIBRATION_CACHE[cache_key] = result
+    if len(_PLAYER_PROP_CALIBRATION_CACHE) > 6:
+        oldest = next(iter(_PLAYER_PROP_CALIBRATION_CACHE))
+        _PLAYER_PROP_CALIBRATION_CACHE.pop(oldest, None)
+    return result
+
+
+def _calibrate_player_probability(
+    raw_probability: float, market: str, calibrators: dict[str, LogisticRegression],
+    effective_sample_size: float,
+) -> tuple[float, str]:
+    raw = float(np.clip(raw_probability, 0.001, 0.999))
+    model = calibrators.get(market)
+    if model is not None:
+        x = np.array([[_player_prop_logit(raw)]], dtype=float)
+        calibrated = float(model.predict_proba(x)[0, 1])
+        return float(np.clip(calibrated, 0.001, 0.999)), "Histórica (Brier fuera de muestra)"
+    # Sin evidencia suficiente para calibrar, se aplica contracción beta hacia 50%.
+    n_eff = max(1.0, float(effective_sample_size))
+    prior_strength = 3.0
+    conservative = (raw * n_eff + 0.5 * prior_strength) / (n_eff + prior_strength)
+    return float(np.clip(conservative, 0.001, 0.999)), "Conservadora (muestra limitada)"
+
+
 def format_signed_half_line(value: float) -> str:
     """Format a handicap as a signed one-decimal half-point betting line."""
     return f"{half_point_line(value):+.1f}"
@@ -391,7 +669,7 @@ def build_player_prop_lines(
     line_columns = [
         "Jugador", "Equipo", "Estado", "Estadística", "Minutos proyectados",
         "Proyección", "Línea", "Más (%)", "Menos (%)", "Muestra (PJ)",
-        "Último partido", "Ajuste rival (%)", "Calidad de muestra",
+        "Muestra efectiva", "Calibración", "Último partido", "Ajuste rival (%)", "Calidad de muestra",
     ]
     excluded_columns = ["Jugador", "Equipo", "Estado", "Motivo"]
     missing_columns = ["Jugador", "Equipo", "Motivo", "Último partido"]
@@ -456,6 +734,7 @@ def build_player_prop_lines(
         if stat in history.columns:
             history[stat] = pd.to_numeric(history[stat], errors="coerce")
 
+    player_calibrators, _player_calibration_diagnostics = _fit_player_prop_calibrators(player_rows, day)
     rng = np.random.default_rng(int(seed))
     draws_count = max(2000, min(int(n_simulations), 30000))
     factor_map = opponent_factors or {}
@@ -510,6 +789,7 @@ def build_player_prop_lines(
         recency = np.arange(len(logs) - 1, -1, -1, dtype=float)
         weights = np.power(0.5, recency / 6.0)
         weights = weights / weights.sum()
+        effective_sample_size = float(1.0 / np.sum(np.square(weights)))
         expected_minutes = float(np.dot(weights, minutes))
         sample_index = rng.choice(len(logs), size=draws_count, replace=True, p=weights)
         sampled_minutes = np.clip(
@@ -573,8 +853,11 @@ def build_player_prop_lines(
                 last_line = first_line
             market_lines = np.arange(first_line, last_line + 0.01, 1.0)
             for market_line in market_lines:
-                p_over = float(np.mean(simulated > market_line)) * 100.0
-                p_under = float(np.mean(simulated < market_line)) * 100.0
+                raw_p_over = float(np.mean(simulated > market_line))
+                p_over, calibration_label = _calibrate_player_probability(
+                    raw_p_over, stat, player_calibrators, effective_sample_size
+                )
+                p_under = 1.0 - p_over
                 records.append({
                     "Jugador": player_name,
                     "Equipo": team_code,
@@ -583,9 +866,11 @@ def build_player_prop_lines(
                     "Minutos proyectados": expected_minutes,
                     "Proyección": projection,
                     "Línea": round(float(market_line), 1),
-                    "Más (%)": p_over,
-                    "Menos (%)": p_under,
+                    "Más (%)": p_over * 100.0,
+                    "Menos (%)": p_under * 100.0,
                     "Muestra (PJ)": int(len(logs)),
+                    "Muestra efectiva": effective_sample_size,
+                    "Calibración": calibration_label,
                     "Último partido": latest_date.date().isoformat(),
                     "Ajuste rival (%)": float(factor_map.get(stat, 1.0)) * 100.0,
                     "Calidad de muestra": quality,
