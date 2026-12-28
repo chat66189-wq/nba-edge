@@ -11,7 +11,8 @@ from nba_roster import (current_team_player_history, filter_injury_rows_for_team
                         has_valid_visible_player_stats, half_point_line, format_signed_half_line,
                         format_matchup_handicap_lines, normalize_player_name, absence_impact_profile,
                         append_report_only_absences, format_recommended_total_line,
-                        build_player_prop_lines, _calibrate_player_probability)
+                        build_player_prop_lines, _calibrate_player_probability,
+                        _project_player_minutes, _adjusted_player_rates)
 
 
 class RosterHistoryTests(unittest.TestCase):
@@ -60,6 +61,31 @@ class RosterHistoryTests(unittest.TestCase):
         self.assertTrue(np.allclose(sums.to_numpy(float), 100.0, atol=1e-6))
         self.assertTrue(points["Muestra efectiva"].gt(0).all())
         self.assertTrue(points["Calibración"].notna().all())
+
+    def test_player_minutes_projection_detects_recent_role_change(self):
+        import numpy as np
+
+        minutes = np.array([18, 19, 20, 18, 19, 20, 18, 19, 20, 19, 30, 31, 32, 31, 33], dtype=float)
+        weights = np.power(0.5, np.arange(len(minutes) - 1, -1, -1) / 6.0)
+        base, projected, dispersion, role_shift, trend = _project_player_minutes(minutes, weights)
+        self.assertTrue(role_shift)
+        self.assertEqual(trend, "Alza reciente")
+        self.assertGreater(projected, base)
+        self.assertGreaterEqual(dispersion, 1.0)
+
+    def test_player_rate_shrinkage_uses_earlier_season_without_overwriting_data(self):
+        import numpy as np
+
+        baseline = pd.DataFrame({
+            "MIN_NUM": [30, 30, 30, 30, 30, 30],
+            "PTS": [12, 13, 12, 13, 12, 13],
+        })
+        observed = np.array([30, 28, 27], dtype=float)
+        minutes = np.array([30, 30, 30], dtype=float)
+        adjusted = _adjusted_player_rates(observed, minutes, baseline, "PTS", False)
+        self.assertTrue(np.all(adjusted < observed / minutes))
+        self.assertTrue(np.all(adjusted > 12.0 / 30.0))
+        self.assertTrue(np.isfinite(adjusted).all())
 
     def test_older_cache_uses_its_own_latest_date_as_lookback_anchor(self):
         rows = pd.DataFrame([
