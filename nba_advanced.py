@@ -211,6 +211,112 @@ def calibrate_settlement_probabilities(
     return calibrated_win / total, push / total, calibrated_loss / total
 
 
+
+def fit_regulation_result_calibrator(cal_pairs: Any) -> dict[str, Any]:
+    """Fits a separate 3-way regulation result model from chronological calibration games.
+
+    Team game logs expose total team minutes. Games above 240 minutes reached overtime,
+    which is a direct label for a tie after 48 minutes. Non-overtime games provide the
+    home/away regulation winner labels. No overtime score is misclassified as a regulation
+    winner.
+    """
+    required = {
+        "PRED_PTS_HOME", "PRED_PTS_AWAY", "REG_PTS_HOME", "REG_PTS_AWAY",
+        "MIN_NUM_HOME", "MIN_NUM_AWAY",
+    }
+    if cal_pairs is None or len(cal_pairs) < 50 or not required.issubset(set(cal_pairs.columns)):
+        return {}
+
+    pred_margin = (
+        np.asarray(cal_pairs["PRED_PTS_HOME"], dtype=float)
+        - np.asarray(cal_pairs["PRED_PTS_AWAY"], dtype=float)
+    )
+    actual_margin = (
+        np.asarray(cal_pairs["REG_PTS_HOME"], dtype=float)
+        - np.asarray(cal_pairs["REG_PTS_AWAY"], dtype=float)
+    )
+    home_minutes = np.asarray(cal_pairs["MIN_NUM_HOME"], dtype=float)
+    away_minutes = np.asarray(cal_pairs["MIN_NUM_AWAY"], dtype=float)
+    valid = (
+        np.isfinite(pred_margin) & np.isfinite(actual_margin)
+        & np.isfinite(home_minutes) & np.isfinite(away_minutes)
+    )
+    pred_margin = np.asarray(pred_margin[valid], dtype=float)
+    actual_margin = np.asarray(actual_margin[valid], dtype=float)
+    home_minutes = np.asarray(home_minutes[valid], dtype=float)
+    away_minutes = np.asarray(away_minutes[valid], dtype=float)
+    overtime = (home_minutes > 240.5) | (away_minutes > 240.5)
+    sample_size = int(len(overtime))
+    draw_count = int(overtime.sum())
+    non_overtime = ~overtime
+    home_win = (actual_margin[non_overtime] > 0).astype(int)
+    if (
+        sample_size < 50 or draw_count < 2 or int(non_overtime.sum()) < 35
+        or len(np.unique(home_win)) < 2
+        or min(int((home_win == 0).sum()), int((home_win == 1).sum())) < 10
+    ):
+        return {}
+
+    model = LogisticRegression(C=0.15, solver="lbfgs", max_iter=1000)
+    model.fit(pred_margin[non_overtime].reshape(-1, 1), home_win)
+    # Beta prior with a 5% mean prevents a tiny calibration block from producing
+    # an implausible regulation-draw frequency.
+    draw_rate = float((draw_count + 2.0) / (sample_size + 40.0))
+    return {
+        "home_model": model,
+        "draw_rate": draw_rate,
+        "sample_size": sample_size,
+        "draw_count": draw_count,
+    }
+
+
+def calibrate_regulation_outcomes(
+    calibrator: Mapping[str, Any] | None,
+    p_home: float,
+    p_draw: float,
+    p_away: float,
+    predicted_margin: float,
+) -> tuple[float, float, float]:
+    """Return calibrated home/draw/away probabilities, preserving total probability mass."""
+    raw = np.asarray([p_home, p_draw, p_away], dtype=float)
+    if not np.isfinite(raw).all():
+        raise ValueError("Las probabilidades de Resultado deben ser finitas.")
+    raw = np.clip(raw, 0.0, None)
+    if raw.sum() <= 0:
+        raw = np.asarray([1.0 / 3.0] * 3, dtype=float)
+    else:
+        raw = raw / raw.sum()
+
+    config = calibrator or {}
+    model = config.get("home_model")
+    if model is None:
+        return float(raw[0]), float(raw[1]), float(raw[2])
+
+    margin = float(predicted_margin)
+    if not np.isfinite(margin):
+        return float(raw[0]), float(raw[1]), float(raw[2])
+    classes = list(getattr(model, "classes_", []))
+    if 1 not in classes:
+        return float(raw[0]), float(raw[1]), float(raw[2])
+    home_conditional = float(model.predict_proba(np.asarray([[margin]], dtype=float))[0, classes.index(1)])
+    evidence = float(np.clip(config.get("sample_size", 0), 0.0, 500.0))
+    draw_rate = float(np.clip(config.get("draw_rate", 0.05), 0.005, 0.20))
+    # The simulated tie rate is blended with a smoothed historical base rate.
+    draw_weight = evidence / (evidence + 40.0) if evidence > 0 else 0.0
+    calibrated_draw = draw_weight * draw_rate + (1.0 - draw_weight) * float(raw[1])
+    remaining = max(0.0, 1.0 - calibrated_draw)
+    calibrated_home = remaining * float(np.clip(home_conditional, 0.001, 0.999))
+    calibrated_away = remaining - calibrated_home
+    total = calibrated_home + calibrated_draw + calibrated_away
+    if total <= 0:
+        return float(raw[0]), float(raw[1]), float(raw[2])
+    return (
+        float(calibrated_home / total),
+        float(calibrated_draw / total),
+        float(calibrated_away / total),
+    )
+
+
 def best_over_under_pick(
     values: Sequence[float],
     projected_mean: float,
