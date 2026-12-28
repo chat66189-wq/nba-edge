@@ -1019,6 +1019,28 @@ def build_player_prop_lines(
         if all(key in simulated_by_stat for key in ("STL", "BLK")):
             simulated_by_stat["SB"] = simulated_by_stat["STL"] + simulated_by_stat["BLK"]
 
+        # Los mercados combinados dependen de todos sus componentes: su evidencia
+        # efectiva se limita al componente con menor cobertura, nunca al promedio.
+        for combo, components in _PLAYER_PROP_CALIBRATION_COMBOS.items():
+            if all(component in effective_sample_sizes_by_stat for component in components):
+                effective_sample_sizes_by_stat[combo] = min(
+                    effective_sample_sizes_by_stat[component] for component in components
+                )
+                sample_counts_by_stat[combo] = min(
+                    sample_counts_by_stat[component] for component in components
+                )
+        if "FG2M" in simulated_by_stat and all(
+            component in effective_sample_sizes_by_stat for component in ("FGM", "FG3M")
+        ):
+            effective_sample_sizes_by_stat["FG2M"] = min(
+                effective_sample_sizes_by_stat["FGM"],
+                effective_sample_sizes_by_stat["FG3M"],
+            )
+            sample_counts_by_stat["FG2M"] = min(
+                sample_counts_by_stat["FGM"],
+                sample_counts_by_stat["FG3M"],
+            )
+
         for stat, simulated in simulated_by_stat.items():
             label = stat_labels[stat]
             if simulated.size == 0:
