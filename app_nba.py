@@ -2593,8 +2593,8 @@ if data_ready:
                                     f"{p['regulation_away_win_prob']:.1%}",
                                 )
                                 st.caption(
-                                    "Probabilidades del resultado al terminar el tiempo reglamentario. "
-                                    "Si hay empate, el partido va a prórroga; en la NBA no existe empate como resultado final."
+                                    "Probabilidades simuladas al terminar los 48 minutos. Esta salida de 3 resultados todavía no tiene "
+                                    "calibración histórica independiente; si hay empate, el partido va a prórroga y no existe empate final."
                                 )
                     else:
                         for p in predictions:
@@ -3006,8 +3006,14 @@ if data_ready:
                              "MAE": st.column_config.NumberColumn(format="%.2f"),
                              "RMSE": st.column_config.NumberColumn(format="%.2f"),
                              "Brier": st.column_config.NumberColumn(format="%.3f"),
+                             "Brier sin calibrar": st.column_config.NumberColumn(format="%.3f"),
+                             "Brier calibrado": st.column_config.NumberColumn(format="%.3f"),
                              "Log-Loss": st.column_config.NumberColumn(format="%.3f"),
                          })
+            st.caption(
+                "El calibrador solo se utiliza en producción cuando reduce el Brier al menos 0.001 "
+                "en el bloque cronológico reservado. Si no mejora, el modelo conserva la probabilidad sin calibrar."
+            )
             chart_df = bt.melt(id_vars="Mercado", value_vars=["MAE", "RMSE"], var_name="Métrica", value_name="Error")
             fig = px.bar(chart_df, x="Mercado", y="Error", color="Métrica", barmode="group",
                          title="Error predictivo por mercado (menor es mejor)", template="plotly_dark")
