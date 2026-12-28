@@ -1517,28 +1517,63 @@ def download_schedule(day: date, force: bool = False) -> pd.DataFrame:
 
 
 
-def _player_opponent_factors(engine: NBAEngine, opponent_abbr: str) -> Dict[str, float]:
-    """Apply a small, capped recent team-defense adjustment to player stat rates."""
-    history = engine.train_rows.loc[
-        engine.train_rows["TEAM_ABBREVIATION"].eq(normalize_team_abbreviation(opponent_abbr))
-        & (engine.train_rows["GAME_DATE"].dt.date < engine.prediction_day)
-    ].sort_values(["GAME_DATE", "GAME_ID"])
+def _player_opponent_factors(
+    engine: NBAEngine, opponent_abbr: str, own_abbr: Optional[str] = None,
+) -> Dict[str, float]:
+    """Estimate modest, reliability-shrunk defensive and pace adjustments for player props."""
+    data = engine.train_rows.loc[
+        engine.train_rows["GAME_DATE"].dt.date < engine.prediction_day
+    ].copy()
+    data = data.sort_values(["GAME_DATE", "GAME_ID"])
+    opponent = normalize_team_abbreviation(opponent_abbr)
+    history = data.loc[data["TEAM_ABBREVIATION"].eq(opponent)]
     factors: Dict[str, float] = {}
-    for stat in ("PTS", "AST", "REB", "BLK"):
+
+    # ESPN/NBA team logs expose opponent-allowed rates for the same boxscore markets.
+    # Shrink short samples to league average and cap the adjustment to avoid overreaction.
+    for stat in ("PTS", "AST", "REB", "OREB", "DREB", "FG3M", "TOV", "BLK", "FTM", "FGM"):
         allowed_col = f"OPP_REG_{stat}"
         own_col = f"REG_{stat}"
-        if history.empty or allowed_col not in history.columns or own_col not in engine.train_rows.columns:
+        if history.empty or allowed_col not in history.columns or own_col not in data.columns:
             factors[stat] = 1.0
             continue
         allowed = pd.to_numeric(history[allowed_col], errors="coerce").dropna()
-        league_base = pd.to_numeric(engine.train_rows[own_col], errors="coerce").dropna().mean()
-        if allowed.empty or not np.isfinite(league_base) or league_base <= 0:
+        league_values = pd.to_numeric(data[own_col], errors="coerce").dropna()
+        league_base = float(league_values.mean()) if not league_values.empty else float("nan")
+        if len(allowed) < 3 or not np.isfinite(league_base) or league_base <= 0:
             factors[stat] = 1.0
             continue
         short = float(allowed.tail(5).mean())
         long = float(allowed.tail(10).mean())
-        raw_factor = 0.60 * short / league_base + 0.40 * long / league_base
-        factors[stat] = float(np.clip(raw_factor, 0.94, 1.06))
+        observed_ratio = (0.60 * short + 0.40 * long) / league_base
+        reliability = min(1.0, len(allowed.tail(10)) / 12.0)
+        shrunk_ratio = 1.0 + reliability * (observed_ratio - 1.0)
+        factors[stat] = float(np.clip(shrunk_ratio, 0.95, 1.05))
+
+    if own_abbr:
+        own = normalize_team_abbreviation(own_abbr)
+        own_history = data.loc[data["TEAM_ABBREVIATION"].eq(own)]
+        opponent_pace = pd.to_numeric(history.get("PACE", pd.Series(dtype=float)), errors="coerce").dropna()
+        own_pace = pd.to_numeric(own_history.get("PACE", pd.Series(dtype=float)), errors="coerce").dropna()
+        league_pace = pd.to_numeric(data.get("PACE", pd.Series(dtype=float)), errors="coerce").dropna()
+        if len(opponent_pace) >= 3 and len(own_pace) >= 3 and not league_pace.empty:
+            recent_opponent = 0.65 * float(opponent_pace.tail(5).mean()) + 0.35 * float(opponent_pace.tail(10).mean())
+            recent_own = 0.65 * float(own_pace.tail(5).mean()) + 0.35 * float(own_pace.tail(10).mean())
+            base_pace = float(league_pace.mean())
+            if np.isfinite(base_pace) and base_pace > 0:
+                raw_pace = ((recent_opponent + recent_own) / 2.0) / base_pace
+                pace_reliability = min(
+                    1.0, min(len(opponent_pace.tail(10)), len(own_pace.tail(10))) / 12.0
+                )
+                factors["PACE"] = float(np.clip(
+                    1.0 + pace_reliability * (raw_pace - 1.0), 0.97, 1.03
+                ))
+            else:
+                factors["PACE"] = 1.0
+        else:
+            factors["PACE"] = 1.0
+    else:
+        factors["PACE"] = 1.0
     return factors
 
 
@@ -2455,14 +2490,14 @@ if data_ready:
                                 app_day, status_rows=edited_injuries.get(f"{i}_H"),
                                 n_simulations=min(int(simulations), 12000),
                                 seed=RANDOM_SEED + i * 101 + 17,
-                                opponent_factors=_player_opponent_factors(engine, resolve_team(away_name)["abbreviation"]),
+                                opponent_factors=_player_opponent_factors(engine, resolve_team(away_name)["abbreviation"], ht_abbr),
                             )
                             away_props, away_out, away_missing = build_player_prop_lines(
                                 player_rows, resolve_team(away_name)["abbreviation"],
                                 app_day, status_rows=edited_injuries.get(f"{i}_A"),
                                 n_simulations=min(int(simulations), 12000),
                                 seed=RANDOM_SEED + i * 101 + 53,
-                                opponent_factors=_player_opponent_factors(engine, ht_abbr),
+                                opponent_factors=_player_opponent_factors(engine, ht_abbr, resolve_team(away_name)["abbreviation"]),
                             )
                             p["player_prop_lines"] = pd.concat([home_props, away_props], ignore_index=True)
                             p["player_prop_excluded"] = pd.concat([home_out, away_out], ignore_index=True)
