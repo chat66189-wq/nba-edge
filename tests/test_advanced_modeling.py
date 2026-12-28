@@ -12,6 +12,8 @@ from nba_advanced import (
     sample_joint_residuals,
     simulation_summary,
     best_over_under_pick,
+    fit_regulation_result_calibrator,
+    calibrate_regulation_outcomes,
 )
 
 
@@ -154,6 +156,46 @@ class AdvancedModelingTests(unittest.TestCase):
         )
         self.assertEqual(model.validation_mae["best"], 0.5)
         self.assertEqual(model.validation_mae["alternate"], 1.5)
+
+    def test_regulation_outcome_calibrator_uses_overtime_as_regulation_draw(self):
+        rng = np.random.default_rng(2026)
+        n = 150
+        predicted_margin = rng.normal(0.0, 11.0, n)
+        overtime = np.zeros(n, dtype=bool)
+        overtime[rng.choice(n, size=12, replace=False)] = True
+        actual_margin = predicted_margin + rng.normal(0.0, 12.0, n)
+        actual_margin[overtime] = 0.0
+        minutes = np.where(overtime, 265.0, 240.0)
+        frame = pd.DataFrame({
+            "PRED_PTS_HOME": 112.0 + predicted_margin / 2.0,
+            "PRED_PTS_AWAY": 112.0 - predicted_margin / 2.0,
+            "REG_PTS_HOME": 112.0 + actual_margin / 2.0,
+            "REG_PTS_AWAY": 112.0 - actual_margin / 2.0,
+            "MIN_NUM_HOME": minutes,
+            "MIN_NUM_AWAY": minutes,
+        })
+        calibrator = fit_regulation_result_calibrator(frame)
+        self.assertIn("home_model", calibrator)
+        self.assertEqual(calibrator["draw_count"], 12)
+        home, draw, away = calibrate_regulation_outcomes(
+            calibrator, 0.62, 0.04, 0.34, predicted_margin=8.0
+        )
+        self.assertAlmostEqual(home + draw + away, 1.0, places=8)
+        self.assertGreater(draw, 0.0)
+        self.assertGreater(home, away)
+
+    def test_regulation_outcome_calibrator_requires_observed_overtime_games(self):
+        n = 100
+        predicted_margin = np.linspace(-15.0, 15.0, n)
+        frame = pd.DataFrame({
+            "PRED_PTS_HOME": 110.0 + predicted_margin / 2.0,
+            "PRED_PTS_AWAY": 110.0 - predicted_margin / 2.0,
+            "REG_PTS_HOME": 110.0 + predicted_margin / 2.0,
+            "REG_PTS_AWAY": 110.0 - predicted_margin / 2.0,
+            "MIN_NUM_HOME": np.full(n, 240.0),
+            "MIN_NUM_AWAY": np.full(n, 240.0),
+        })
+        self.assertEqual(fit_regulation_result_calibrator(frame), {})
 
     def test_simulation_summary_reports_ordered_prediction_intervals(self):
         margin = np.linspace(-20, 20, 101)
