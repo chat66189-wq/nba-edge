@@ -1175,6 +1175,7 @@ def calculate_backtest(
         + [f"stat_team_{stat}" for stat in stat_metrics]
     }
     event_p: Dict[str, List[float]] = {key: [] for key in event_y}
+    event_p_raw: Dict[str, List[float]] = {key: [] for key in event_y}
 
     for game_no, (_, game) in enumerate(pairs.iterrows()):
         ph = {stat: float(game[f"PRED_{stat}_HOME"]) for stat in TARGETS}
@@ -1198,13 +1199,16 @@ def calculate_backtest(
         all_pred["total_pts"].append(pred_total_pts)
         event_y["ml"].append(y_ml)
         event_p["ml"].append(p_ml)
+        event_p_raw["ml"].append(p_ml_raw)
         event_y["spread"].append(y_ml)
         event_p["spread"].append(p_ml)
+        event_p_raw["spread"].append(p_ml_raw)
 
         p_over_total_raw = float(np.mean(sim["total_points"] > pred_total_pts))
         p_over_total = calibrate_probability(calibrators, "total_pts", p_over_total_raw)
         event_y["total_pts"].append(int(actual_total_pts > pred_total_pts))
         event_p["total_pts"].append(p_over_total)
+        event_p_raw["total_pts"].append(p_over_total_raw)
 
         for side in ("HOME", "AWAY"):
             actual_pts = float(game[f"PTS_{side}"])
@@ -1215,6 +1219,7 @@ def calculate_backtest(
             p_over = calibrate_probability(calibrators, "team_pts", p_over_raw)
             event_y["team_pts"].append(int(actual_pts > pred_pts))
             event_p["team_pts"].append(p_over)
+            event_p_raw["team_pts"].append(p_over_raw)
 
         for stat in stat_metrics:
             actual = float(game[f"{stat}_HOME"] + game[f"{stat}_AWAY"])
@@ -1226,6 +1231,7 @@ def calculate_backtest(
             event_p[f"stat_total_{stat}"].append(
                 calibrate_probability(calibrators, f"stat_total_{stat}", raw_over)
             )
+            event_p_raw[f"stat_total_{stat}"].append(raw_over)
             for side in ("HOME", "AWAY"):
                 side_key = side.lower()
                 actual_side = float(game[f"{stat}_{side}"])
@@ -1238,6 +1244,7 @@ def calculate_backtest(
                 event_p[f"stat_team_{stat}"].append(
                     calibrate_probability(calibrators, f"stat_team_{stat}", raw_side_over)
                 )
+                event_p_raw[f"stat_team_{stat}"].append(raw_side_over)
 
     records = []
     base_metrics = [
@@ -1246,29 +1253,43 @@ def calculate_backtest(
         ("Total puntos", "total_pts", "total_pts"),
         ("Puntos por equipo", "team_pts", "team_pts"),
     ]
+    def probability_diagnostics(event_key: str) -> dict:
+        raw_brier, raw_ll = _probability_metrics(event_y[event_key], event_p_raw[event_key])
+        calibrated_brier, calibrated_ll = _probability_metrics(event_y[event_key], event_p[event_key])
+        calibration_improves = (
+            np.isfinite(raw_brier) and np.isfinite(calibrated_brier)
+            and (raw_brier - calibrated_brier) >= 0.001
+        )
+        return {
+            "Brier": calibrated_brier if calibration_improves else raw_brier,
+            "Log-Loss": calibrated_ll if calibration_improves else raw_ll,
+            "Brier sin calibrar": raw_brier,
+            "Brier calibrado": calibrated_brier,
+            "Calibración": "Mejora fuera de muestra" if calibration_improves else "No mejora / sin evidencia",
+        }
+
     for label, actual_key, event_key in base_metrics:
         mae, rmse = _regression_metrics(all_actual[actual_key], all_pred[actual_key])
-        brier, ll = _probability_metrics(event_y[event_key], event_p[event_key])
+        diagnostics = probability_diagnostics(event_key)
         records.append({
             "Mercado": label, "MAE": mae, "RMSE": rmse,
-            "Brier": brier, "Log-Loss": ll, "Muestras": len(all_actual[actual_key]),
+            **diagnostics, "Muestras": len(all_actual[actual_key]),
         })
     for stat in stat_metrics:
         mae, rmse = _regression_metrics(all_actual[stat], all_pred[stat])
         event_key = f"stat_total_{stat}"
-        brier, ll = _probability_metrics(event_y[event_key], event_p[event_key])
+        diagnostics = probability_diagnostics(event_key)
         records.append({
             "Mercado": STAT_LABELS.get(stat, stat), "MAE": mae, "RMSE": rmse,
-            "Brier": brier, "Log-Loss": ll, "Muestras": len(all_actual[stat]),
+            **diagnostics, "Muestras": len(all_actual[stat]),
         })
         team_key = f"stat_team_{stat}"
         team_mae, team_rmse = _regression_metrics(team_actual[stat], team_predicted[stat])
-        team_brier, team_ll = _probability_metrics(event_y[team_key], event_p[team_key])
+        team_diagnostics = probability_diagnostics(team_key)
         records.append({
             "Mercado": f"{STAT_LABELS.get(stat, stat)} por equipo",
             "MAE": team_mae, "RMSE": team_rmse,
-            "Brier": team_brier, "Log-Loss": team_ll,
-            "Muestras": len(team_actual[stat]),
+            **team_diagnostics, "Muestras": len(team_actual[stat]),
         })
     return pd.DataFrame(records), len(pairs)
 
@@ -1328,6 +1349,23 @@ def fit_engine(rows: pd.DataFrame, day: date) -> NBAEngine:
     backtest, backtest_games = calculate_backtest(
         test, base_models, residual_bundle, overtime_pool, calibrators=calibrator
     )
+    # Un calibrador solo llega a producción cuando mejora Brier en el bloque
+    # cronológico reservado; de lo contrario se conserva la probabilidad cruda.
+    market_calibration_keys = {
+        "Moneyline": "margin",
+        "Hándicap (línea 0)": "margin",
+        "Total puntos": "total_pts",
+        "Puntos por equipo": "team_pts",
+    }
+    for stat, label in STAT_LABELS.items():
+        if stat in MODEL_TARGETS and stat != "PTS":
+            market_calibration_keys[label] = f"stat_total_{stat}"
+            market_calibration_keys[f"{label} por equipo"] = f"stat_team_{stat}"
+    if not backtest.empty and "Calibración" in backtest.columns:
+        for _, metric_row in backtest.iterrows():
+            market_key = market_calibration_keys.get(str(metric_row.get("Mercado", "")))
+            if market_key and str(metric_row.get("Calibración", "")) != "Mejora fuera de muestra":
+                calibrator.pop(market_key, None)
 
     # Modelo de producción reentrenado con toda la información previa a la fecha analizada.
     production_models: Dict[str, WeightedEnsemble] = {}
