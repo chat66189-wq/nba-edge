@@ -429,10 +429,16 @@ def _fit_player_prop_calibrators(
         if len(player) < 6:
             continue
         for position in range(5, len(player)):
+            target = player.iloc[position]
             previous = player.iloc[:position].copy()
+            if "TEAM_ABBREVIATION" in previous.columns:
+                target_team = normalize_team_abbreviation(target.get("TEAM_ABBREVIATION", ""))
+                previous_teams = previous["TEAM_ABBREVIATION"].map(normalize_team_abbreviation)
+                different_team_positions = np.flatnonzero(previous_teams.ne(target_team).to_numpy())
+                if len(different_team_positions):
+                    previous = previous.iloc[int(different_team_positions[-1]) + 1:].copy()
             prior = previous.tail(15).copy()
             baseline_history = previous.iloc[:-len(prior)].copy() if len(previous) > len(prior) else previous.iloc[0:0].copy()
-            target = player.iloc[position]
             prior_minutes = pd.to_numeric(prior["MIN_NUM"], errors="coerce").to_numpy(float)
             valid_minutes = np.isfinite(prior_minutes) & (prior_minutes > 0)
             if int(valid_minutes.sum()) < 5:
