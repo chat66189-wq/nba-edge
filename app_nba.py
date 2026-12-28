@@ -1633,7 +1633,11 @@ def predict_match(
     home_means["PTS"] = points_from_boxscore_means(home_means["FG2M"], home_means["FG3M"], home_means["FTM"])
     away_means["PTS"] = points_from_boxscore_means(away_means["FG2M"], away_means["FG3M"], away_means["FTM"])
     # Calibrar sobre el margen ya ajustado por las bajas, no sobre la línea base sin lesiones.
-    calibrated_win = calibrate_probability(engine.calibrator, "margin", raw_win)
+    calibration_sample_size = int(len(engine.residuals.independent))
+    calibrated_win, _, _ = calibrate_settlement_probabilities(
+        engine.calibrator, "margin", raw_win, 0.0, 1.0 - raw_win,
+        higher_is_win=True, effective_sample_size=calibration_sample_size,
+    )
     sim_summary = simulation_summary(sims)
     model_weights = {
         stat: {name: float(weight) for name, weight in zip(model.names, model.weights)}
@@ -1650,6 +1654,7 @@ def predict_match(
         "home_abbr": home_team["abbreviation"], "away_abbr": away_team["abbreviation"],
         "home_prediction": home_means, "away_prediction": away_means, "total_prediction": total_means,
         "home_win_prob": calibrated_win, "away_win_prob": 1.0 - calibrated_win,
+        "calibration_sample_size": calibration_sample_size,
         "regulation_home_win_prob": float(sims["regulation_home_win_probability"]),
         "regulation_draw_prob": float(sims["regulation_draw_probability"]),
         "regulation_away_win_prob": float(sims["regulation_away_win_probability"]),
@@ -1719,6 +1724,7 @@ def evaluate_value(
             prediction.get("probability_calibrators", {}),
             _probability_calibration_key(stat, team),
             p_win, p_push, p_loss, higher_is_win=(side == "over"),
+            effective_sample_size=prediction.get("calibration_sample_size"),
         )
     elif market == "spread":
         if line is None:
@@ -1729,6 +1735,7 @@ def evaluate_value(
         p_win, p_push, p_loss = calibrate_settlement_probabilities(
             prediction.get("probability_calibrators", {}), "margin",
             p_win, p_push, p_loss, higher_is_win=(side == "home"),
+            effective_sample_size=prediction.get("calibration_sample_size"),
         )
     elif market == "parity":
         total = np.asarray(sims["total_points"]).astype(int)
@@ -2155,6 +2162,7 @@ def build_best_picks_by_game(predictions: List[dict]) -> Dict[str, List[dict]]:
                 pick = best_over_under_pick(
                     values, float(projected),
                     prediction.get("probability_calibrators", {}), calibration_key,
+                    effective_sample_size=prediction.get("calibration_sample_size"),
                 )
                 if category == "Total de puntos del partido":
                     selection = f"{pick['label']} total"
@@ -2563,6 +2571,7 @@ if data_ready:
                         recommendation = best_over_under_pick(
                             values, float(projected_mean),
                             p.get("probability_calibrators", {}), calibration_key,
+                            effective_sample_size=p.get("calibration_sample_size"),
                         )
                     except Exception as pick_error:
                         LOGGER.warning("No se pudo generar Más/Menos para %s: %s", market_name, pick_error)
