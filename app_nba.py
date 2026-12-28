@@ -2108,10 +2108,15 @@ def build_best_picks_by_game(predictions: List[dict]) -> Dict[str, List[dict]]:
         home_probability = float(prediction.get("home_win_prob", 0.5))
         away_probability = float(prediction.get("away_win_prob", 1.0 - home_probability))
         winner = prediction["home_name"] if home_probability >= away_probability else prediction["away_name"]
+        winner_calibrated = "margin" in prediction.get("probability_calibrators", {})
+        winner_basis = (
+            "Probabilidad calibrada y validada en backtest"
+            if winner_calibrated else "Ajuste conservador según muestra histórica"
+        )
         add_candidate(
             "Ganador del partido", winner, "Ganador final",
-            max(home_probability, away_probability), "Probabilidad calibrada del modelo",
-            calibrated=True,
+            max(home_probability, away_probability), winner_basis,
+            calibrated=winner_calibrated,
         )
 
         # Hándicap del modelo: línea justa en .5 y frecuencia de cobertura simulada.
@@ -2120,15 +2125,30 @@ def build_best_picks_by_game(predictions: List[dict]) -> Dict[str, List[dict]]:
                 float(prediction["home_prediction"]["PTS"]) - float(prediction["away_prediction"]["PTS"])
             )
             margin = np.asarray(prediction["simulations"]["margin"], dtype=float)
+            home_cover_raw = float(np.mean(margin + float(home_line_text) > 0))
+            away_cover_raw = float(np.mean(-margin + float(away_line_text) > 0))
+            calibrators = prediction.get("probability_calibrators", {})
+            sample_size = prediction.get("calibration_sample_size")
+            home_cover, _, _ = calibrate_settlement_probabilities(
+                calibrators, "margin", home_cover_raw, 0.0, 1.0 - home_cover_raw,
+                higher_is_win=True, effective_sample_size=sample_size,
+            )
+            away_cover, _, _ = calibrate_settlement_probabilities(
+                calibrators, "margin", away_cover_raw, 0.0, 1.0 - away_cover_raw,
+                higher_is_win=False, effective_sample_size=sample_size,
+            )
             handicap_options = [
-                (prediction["home_name"], float(home_line_text), float(np.mean(margin + float(home_line_text) > 0))),
-                (prediction["away_name"], float(away_line_text), float(np.mean(-margin + float(away_line_text) > 0))),
+                (prediction["home_name"], float(home_line_text), home_cover),
+                (prediction["away_name"], float(away_line_text), away_cover),
             ]
             best_handicap = max(handicap_options, key=lambda item: item[2])
+            handicap_calibrated = "margin" in calibrators
             add_candidate(
                 "Hándicap", f"{best_handicap[0]} {best_handicap[1]:+.1f}",
                 f"{best_handicap[1]:+.1f}", best_handicap[2],
-                "Cobertura empírica de la simulación",
+                "Cobertura calibrada" if handicap_calibrated
+                else "Cobertura con ajuste conservador por muestra",
+                calibrated=handicap_calibrated,
             )
         except (KeyError, TypeError, ValueError):
             pass
@@ -2582,7 +2602,7 @@ if data_ready:
                         "Candidato · falta línea/cuota"
                         if calibrated and probability >= 0.58
                         else "Sin ventaja clara" if calibrated
-                        else "Exploratorio · sin calibrador"
+                        else "Exploratorio · ajuste conservador por muestra"
                     )
                     stat_pick_rows.append({
                         "Partido": f"{p['home_name']} vs. {p['away_name']}",
