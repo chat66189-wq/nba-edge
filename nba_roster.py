@@ -810,19 +810,38 @@ def build_player_prop_lines(
             if stat not in logs.columns:
                 continue
             observed_series = pd.to_numeric(logs[stat], errors="coerce")
-            # If a provider does not supply a field, suppress that market instead of fabricating zeros.
-            if observed_series.notna().sum() < max(3, int(np.ceil(len(logs) * 0.60))):
+            # Missing source values are excluded and reweighted; they are never turned into zero.
+            valid_stat = observed_series.notna().to_numpy()
+            if int(valid_stat.sum()) < max(3, int(np.ceil(len(logs) * 0.60))):
                 continue
-            observed = observed_series.fillna(0.0).to_numpy(dtype=float)
+            if bool(valid_stat.all()):
+                observed = observed_series.to_numpy(dtype=float)
+                stat_sample_index = sample_index
+                stat_sampled_minutes = sampled_minutes
+            else:
+                stat_weights = weights[valid_stat]
+                stat_weights = stat_weights / stat_weights.sum()
+                stat_minutes = minutes[valid_stat]
+                stat_expected_minutes = float(np.dot(stat_weights, stat_minutes))
+                stat_sample_index = rng.choice(
+                    int(valid_stat.sum()), size=draws_count, replace=True, p=stat_weights
+                )
+                stat_sampled_minutes = np.clip(
+                    stat_expected_minutes
+                    + 0.85 * (stat_minutes[stat_sample_index] - stat_expected_minutes),
+                    0.0, 55.0,
+                )
+                observed = observed_series.to_numpy(dtype=float)[valid_stat]
             rates = np.divide(
-                observed, minutes, out=np.zeros_like(observed), where=minutes > 0
+                observed, minutes[valid_stat],
+                out=np.zeros_like(observed, dtype=float), where=minutes[valid_stat] > 0
             )
             factor = float(factor_map.get(stat, 1.0))
             if not np.isfinite(factor):
                 factor = 1.0
             factor = float(np.clip(factor, 0.90, 1.10))
             simulated_by_stat[stat] = np.rint(np.maximum(
-                0.0, rates[sample_index] * sampled_minutes * factor
+                0.0, rates[stat_sample_index] * stat_sampled_minutes * factor
             ))
         if "FGM" in simulated_by_stat and "FG3M" in simulated_by_stat:
             simulated_by_stat["FG2M"] = np.maximum(
