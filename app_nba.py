@@ -1996,55 +1996,227 @@ st.set_page_config(page_title=APP_TITLE, page_icon="🏀", layout="wide", initia
 
 st.markdown("""
 <style>
-@import url('https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=Manrope:wght@400;500;600;700;800&display=swap');
-:root { color-scheme: dark; }
-html, body, [class*="css"] { font-family: 'Manrope', sans-serif; }
-.stApp { background: radial-gradient(circle at 86% 3%, rgba(29,87,116,.25) 0, transparent 28%), radial-gradient(circle at 7% 18%, rgba(35,66,95,.28) 0, transparent 30%), linear-gradient(145deg, #080e17 0%, #0b1420 48%, #07101a 100%); color: #eaf1f8; }
-.block-container { padding-top: 1.1rem; max-width: 1540px; }
-[data-testid="stSidebar"] { background: linear-gradient(180deg, #0d1a28 0%, #09131f 100%); border-right: 1px solid #29475e; }
-[data-testid="stMetric"] { background: linear-gradient(145deg, rgba(22,43,63,.94), rgba(10,20,32,.96)); border: 1px solid #31516a; padding: 15px 16px; border-radius: 16px; box-shadow: 0 8px 26px rgba(0,0,0,.14); }
-[data-testid="stMetricValue"] { color: #e8f7ff; font-family: 'DM Mono', monospace; }
-[data-testid="stMetricLabel"] { color: #90a9bf; }
-.stTabs [data-baseweb="tab-list"] { gap: 8px; background: #101b28; border: 1px solid #22374c; padding: 6px; border-radius: 14px; }
-.stTabs [data-baseweb="tab"] { height: 44px; color: #9fb3c7; border-radius: 10px; }
-.stTabs [aria-selected="true"] { background: #1d3850 !important; color: #e9f8ff !important; }
-.stButton > button { border-radius: 10px; border: 1px solid #32617d; background: linear-gradient(135deg, #1c526c, #19374e); color: white; font-weight: 700; }
-.stButton > button:hover { border-color: #72c4e9; color: white; }
-div[data-testid="stDataFrame"] { border: 1px solid #263c50; border-radius: 12px; overflow: hidden; }
-section[data-testid="stExpander"] { border: 1px solid #263c50; border-radius: 12px; background: rgba(13,24,36,.7); }
-.hero { position: relative; overflow: hidden; padding: 26px 28px; border: 1px solid #39718d; border-radius: 20px; background: linear-gradient(112deg, rgba(22,66,91,.97) 0%, rgba(13,34,51,.97) 58%, rgba(9,22,35,.98) 100%); margin-bottom: 13px; box-shadow: 0 16px 42px rgba(0,0,0,.23); }
-.hero:after { content: ""; position: absolute; width: 230px; height: 230px; right: 5%; top: -105px; border: 1px solid rgba(124,218,246,.22); border-radius: 50%; box-shadow: 0 0 0 22px rgba(124,218,246,.035), 0 0 0 48px rgba(124,218,246,.025), 0 0 55px rgba(72,184,220,.12); pointer-events: none; }
+@import url('https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=Manrope:wght@400;500;600;700;800&family=Space+Grotesk:wght@400;500;600;700&display=swap');
+:root {
+  color-scheme: dark;
+  --bg: #07111c;
+  --panel: rgba(13, 28, 43, .88);
+  --panel-strong: rgba(17, 37, 55, .96);
+  --line: rgba(111, 163, 190, .20);
+  --line-strong: rgba(107, 192, 218, .38);
+  --text: #edf6fb;
+  --muted: #91aabd;
+  --cyan: #71d5e8;
+  --blue: #69a9ff;
+  --mint: #7ce0bd;
+  --amber: #e6bd7a;
+}
+html, body, [class*="css"] { font-family: 'Manrope', sans-serif; color: var(--text); }
+.stApp {
+  background:
+    radial-gradient(ellipse at 78% 0%, rgba(29, 115, 145, .20) 0, transparent 34%),
+    radial-gradient(ellipse at 3% 28%, rgba(45, 75, 135, .17) 0, transparent 34%),
+    linear-gradient(145deg, #060d16 0%, #0a1724 52%, #07111b 100%);
+  color: var(--text);
+}
+.stApp:before {
+  content: "";
+  position: fixed; inset: 0; z-index: 0; pointer-events: none;
+  background-image:
+    linear-gradient(rgba(129, 184, 206, .035) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(129, 184, 206, .035) 1px, transparent 1px);
+  background-size: 44px 44px;
+  mask-image: linear-gradient(to bottom, rgba(0,0,0,.55), transparent 86%);
+}
+[data-testid="stHeader"] { background: rgba(5, 13, 22, .70); backdrop-filter: blur(18px); }
+[data-testid="stMainBlockContainer"], .main .block-container {
+  position: relative; z-index: 1; max-width: 1580px;
+  padding-top: 1.35rem; padding-bottom: 3rem;
+}
+.block-container { max-width: 1580px; }
+[data-testid="stSidebar"] {
+  background: linear-gradient(180deg, rgba(12, 28, 43, .98), rgba(7, 17, 28, .99));
+  border-right: 1px solid var(--line-strong);
+  box-shadow: 12px 0 40px rgba(0,0,0,.18);
+}
+[data-testid="stSidebar"] h1, [data-testid="stSidebar"] h2, [data-testid="stSidebar"] h3 {
+  font-family: 'Space Grotesk', sans-serif; letter-spacing: -.025em;
+}
+[data-testid="stSidebar"] [data-testid="stVerticalBlock"] { gap: .8rem; }
+[data-testid="stMetric"] {
+  background: linear-gradient(145deg, rgba(20, 43, 62, .92), rgba(9, 22, 35, .96));
+  border: 1px solid var(--line-strong); border-radius: 17px;
+  padding: 15px 17px; box-shadow: 0 12px 32px rgba(0,0,0,.18);
+}
+[data-testid="stMetricLabel"] { color: #a0bacb; font-size: .78rem; font-weight: 700; letter-spacing: .025em; }
+[data-testid="stMetricValue"] {
+  color: #f0fbff; font-family: 'IBM Plex Mono', monospace;
+  font-size: clamp(1.25rem, 2vw, 1.8rem); font-variant-numeric: tabular-nums;
+}
+[data-testid="stMetricDelta"] { font-family: 'IBM Plex Mono', monospace; }
+.stTabs [data-baseweb="tab-list"] {
+  display: flex; gap: 6px; background: rgba(10, 24, 37, .88);
+  border: 1px solid var(--line); padding: 6px; border-radius: 16px;
+  overflow-x: auto; scrollbar-width: thin;
+}
+.stTabs [data-baseweb="tab"] {
+  min-height: 43px; height: auto; flex: 0 0 auto; color: #a8bdcc;
+  border-radius: 11px; padding: 8px 14px; font-weight: 700;
+  transition: background .18s ease, color .18s ease;
+}
+.stTabs [aria-selected="true"] {
+  background: linear-gradient(135deg, rgba(39, 104, 133, .80), rgba(28, 65, 93, .92)) !important;
+  color: #f2fcff !important; box-shadow: inset 0 0 0 1px rgba(121, 212, 232, .20);
+}
+.stButton > button, .stDownloadButton > button {
+  border-radius: 12px; border: 1px solid rgba(111, 197, 220, .42);
+  background: linear-gradient(135deg, #1c5b76, #173c58 65%, #163149);
+  color: #f3fbff; font-weight: 800; letter-spacing: .025em;
+  min-height: 43px; box-shadow: 0 8px 22px rgba(0,0,0,.16);
+  transition: transform .16s ease, border-color .16s ease, filter .16s ease;
+}
+.stButton > button:hover, .stDownloadButton > button:hover {
+  border-color: #8de5f2; color: white; filter: brightness(1.12); transform: translateY(-1px);
+}
+.stButton > button:focus, .stDownloadButton > button:focus { box-shadow: 0 0 0 2px rgba(113,213,232,.24); }
+.stSelectbox div[data-baseweb="select"] > div,
+.stDateInput div[data-baseweb="input"], .stNumberInput div[data-baseweb="input"],
+.stTextInput div[data-baseweb="input"] {
+  background: rgba(8, 20, 32, .82); border-color: var(--line-strong); border-radius: 11px;
+}
+div[data-testid="stDataFrame"] {
+  border: 1px solid var(--line); border-radius: 14px;
+  overflow: hidden; background: rgba(9, 21, 33, .72);
+}
+section[data-testid="stExpander"] {
+  border: 1px solid var(--line); border-radius: 14px;
+  background: rgba(10, 23, 36, .70); overflow: hidden;
+}
+section[data-testid="stExpander"] summary { color: #d8e9f3; font-weight: 700; }
+div[data-testid="stAlert"] { border-radius: 13px; border: 1px solid var(--line); }
+[data-testid="stProgress"] > div > div { background: linear-gradient(90deg, #48a9cb, #83e0d0); border-radius: 999px; }
+hr { border-color: rgba(119, 170, 197, .18); }
+h1, h2, h3 { font-family: 'Space Grotesk', sans-serif; letter-spacing: -.035em; }
+h2 { color: #eaf7fc; }
+.hero {
+  position: relative; isolation: isolate; overflow: hidden;
+  display: flex; align-items: center; justify-content: space-between; gap: 24px;
+  padding: clamp(22px, 3vw, 34px); margin-bottom: 12px;
+  border: 1px solid rgba(103, 191, 218, .37); border-radius: 23px;
+  background:
+    radial-gradient(circle at 78% 20%, rgba(65, 175, 202, .20), transparent 27%),
+    linear-gradient(112deg, rgba(19, 65, 88, .98), rgba(11, 34, 52, .98) 57%, rgba(8, 23, 37, .99));
+  box-shadow: 0 20px 55px rgba(0,0,0,.27), inset 0 1px 0 rgba(255,255,255,.045);
+}
+.hero:after {
+  content: ""; position: absolute; z-index: -1; width: 230px; height: 230px;
+  right: 12%; top: -118px; border: 1px solid rgba(133, 224, 239, .23);
+  border-radius: 50%; box-shadow: 0 0 0 22px rgba(133,224,239,.035),
+  0 0 0 48px rgba(133,224,239,.025), 0 0 68px rgba(72,184,220,.15);
+}
+.hero-content { min-width: 0; }
+.hero-kicker, .section-kicker {
+  color: var(--cyan); font-family: 'IBM Plex Mono', monospace;
+  font-size: 10px; letter-spacing: .17em; text-transform: uppercase;
+}
+.hero-title {
+  font-family: 'Space Grotesk', sans-serif; font-size: clamp(25px, 4vw, 39px);
+  font-weight: 700; line-height: 1.1; letter-spacing: -.055em; margin: 8px 0;
+}
+.hero-sub { color: #b4cad7; font-size: 13px; line-height: 1.6; max-width: 760px; }
+.hero-telemetry {
+  flex: 0 0 auto; min-width: 155px; padding: 15px 17px;
+  border: 1px solid rgba(139, 212, 231, .23); border-radius: 15px;
+  background: rgba(4, 18, 30, .42); backdrop-filter: blur(8px);
+}
+.hero-telemetry-value {
+  font-family: 'IBM Plex Mono', monospace; font-size: 24px;
+  color: #c7f5fb; letter-spacing: -.04em;
+}
+.hero-telemetry-label { color: #95b5c7; font-size: 10px; letter-spacing: .12em; text-transform: uppercase; margin-top: 3px; }
 .hero-chips { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 22px; }
-.hero-chip { border: 1px solid #29485f; background: rgba(13,29,44,.78); color: #a9c7d9; padding: 7px 11px; border-radius: 999px; font-family: 'DM Mono', monospace; font-size: 10px; letter-spacing: .08em; }
-.section-kicker { color: #73cbe8; font-family: 'DM Mono', monospace; font-size: 10px; letter-spacing: .15em; margin-bottom: 5px; }
-.sim-interval-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 230px), 1fr)); gap: 12px; margin: 12px 0 8px; width: 100%; }
-.sim-interval-card { min-width: 0; border: 1px solid #31516a; border-radius: 16px; background: linear-gradient(145deg, rgba(22,43,63,.94), rgba(10,20,32,.96)); padding: 14px 15px; box-shadow: 0 8px 24px rgba(0,0,0,.13); }
+.hero-chip {
+  border: 1px solid rgba(105, 167, 197, .24); background: rgba(13, 31, 46, .78);
+  color: #abc8d7; padding: 7px 11px; border-radius: 999px;
+  font-family: 'IBM Plex Mono', monospace; font-size: 9px; letter-spacing: .08em;
+}
+.result-state {
+  display: flex; align-items: center; gap: 9px; padding: 11px 14px; margin: 3px 0 13px;
+  border-radius: 12px; border: 1px solid var(--line);
+  background: rgba(11, 26, 40, .76); color: #b3c9d6; font-size: 12px;
+}
+.result-state.valid { border-color: rgba(124,224,189,.34); background: rgba(26,69,62,.24); color: #b6ecd9; }
+.result-state-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--amber); box-shadow: 0 0 12px currentColor; flex: 0 0 auto; }
+.result-state.valid .result-state-dot { background: var(--mint); }
+.result-outcome-label {
+  color: #9db8c9; font-family: 'IBM Plex Mono', monospace;
+  font-size: 10px; text-transform: uppercase; letter-spacing: .1em; margin: 3px 0 7px;
+}
+.sim-interval-grid {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 230px), 1fr));
+  gap: 12px; margin: 12px 0 8px; width: 100%;
+}
+.sim-interval-card {
+  min-width: 0; border: 1px solid var(--line-strong); border-radius: 16px;
+  background: linear-gradient(145deg, rgba(20,43,62,.94), rgba(9,21,34,.96));
+  padding: 14px 15px; box-shadow: 0 8px 24px rgba(0,0,0,.13);
+}
 .sim-interval-title { color: #9ab3c6; font-size: 12px; margin-bottom: 11px; }
 .sim-interval-values { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr); gap: 12px; }
 .sim-interval-value { min-width: 0; }
-.sim-interval-tag { display: block; color: #6fa8c5; font-family: 'DM Mono', monospace; font-size: 10px; margin-bottom: 4px; }
-.sim-interval-number { display: block; color: #e8f7ff; font-family: 'DM Mono', monospace; font-size: clamp(1.15rem, 4.4vw, 1.7rem); line-height: 1.15; white-space: normal; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
-.sim-interval-single { color: #e8f7ff; font-family: 'DM Mono', monospace; font-size: clamp(1.4rem, 5vw, 1.9rem); white-space: normal; overflow-wrap: anywhere; line-height: 1.15; }
-@media (max-width: 480px) { .sim-interval-grid { grid-template-columns: minmax(0,1fr); } .sim-interval-card { padding: 13px 14px; } }
-.hero-kicker { color: #71c8eb; font-family: 'DM Mono', monospace; font-size: 11px; letter-spacing: .18em; }
-.hero-title { font-size: 28px; font-weight: 800; letter-spacing: -.04em; margin: 4px 0; }
-.hero-sub { color: #a6bfd2; font-size: 13px; }
-.good { color: #75e0af; font-weight: 800; } .bad { color: #ff8a8a; font-weight: 800; }
-.small-muted { color: #91a9bd; font-size: 12px; }
+.sim-interval-tag { display: block; color: #6fa8c5; font-family: 'IBM Plex Mono', monospace; font-size: 10px; margin-bottom: 4px; }
+.sim-interval-number {
+  display: block; color: #e8f7ff; font-family: 'IBM Plex Mono', monospace;
+  font-size: clamp(1.15rem, 4.4vw, 1.7rem); line-height: 1.15;
+  white-space: normal; overflow-wrap: anywhere; font-variant-numeric: tabular-nums;
+}
+.sim-interval-single {
+  color: #e8f7ff; font-family: 'IBM Plex Mono', monospace;
+  font-size: clamp(1.4rem, 5vw, 1.9rem); white-space: normal;
+  overflow-wrap: anywhere; line-height: 1.15;
+}
+.good { color: #75e0af; font-weight: 800; }
+.bad { color: #ff9696; font-weight: 800; }
+.small-muted { color: var(--muted); font-size: 12px; }
+@media (max-width: 760px) {
+  [data-testid="stMainBlockContainer"], .main .block-container { padding: .9rem .8rem 2rem; }
+  .hero { align-items: flex-start; flex-direction: column; gap: 15px; border-radius: 18px; }
+  .hero-telemetry { min-width: 0; width: 100%; display: flex; align-items: center; justify-content: space-between; }
+  .hero-telemetry-value { font-size: 20px; }
+  .stTabs [data-baseweb="tab"] { padding: 8px 11px; font-size: 12px; }
+  [data-testid="stMetric"] { padding: 12px 13px; }
+  .sim-interval-grid { grid-template-columns: minmax(0,1fr); }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *:before, *:after { transition-duration: .01ms !important; animation-duration: .01ms !important; }
+}
 </style>
 """, unsafe_allow_html=True)
 
-st.markdown(f"""
+st.markdown("""
 <div class="hero">
-  <div class="hero-kicker">SPORTS QUANT · NBA · FREE DATA STACK</div>
-  <div class="hero-title">NBA EDGE <span style="color:#66c9ec">/</span> Predictive Analytics</div>
-  <div class="hero-sub">Ensemble cuantitativo · Calibración de probabilidades · Simulación multivariada · Validación temporal</div>
+  <div class="hero-content">
+    <div class="hero-kicker">Quant workspace · NBA · Free data stack</div>
+    <div class="hero-title">NBA EDGE <span style="color:#79d9e8">/</span> Signal Center</div>
+    <div class="hero-sub">Centro de análisis prepartido · Modelos combinados · Simulación de escenarios · Probabilidades contrastadas con historial real</div>
+  </div>
+  <div class="hero-telemetry">
+    <div>
+      <div class="hero-telemetry-value">48:00</div>
+      <div class="hero-telemetry-label">Regulation focus</div>
+    </div>
+    <div style="text-align:right">
+      <div class="hero-telemetry-value" style="font-size:13px;color:#9de5d9">DATA FIRST</div>
+      <div class="hero-telemetry-label">No paid feeds</div>
+    </div>
+  </div>
 </div>
 <div class="hero-chips">
-  <span class="hero-chip">03 MODELOS INDEPENDIENTES</span>
-  <span class="hero-chip">PLATT SCALING POR MERCADO</span>
-  <span class="hero-chip">MONTE CARLO CONJUNTO</span>
-  <span class="hero-chip">DATOS LOCALES · SIN APIS PAGAS</span>
+  <span class="hero-chip">ENSEMBLE · 3 MODELOS</span>
+  <span class="hero-chip">CALIBRACIÓN POR MERCADO</span>
+  <span class="hero-chip">MONTE CARLO MULTIVARIADO</span>
+  <span class="hero-chip">VALIDACIÓN CRONOLÓGICA</span>
+  <span class="hero-chip">DATOS GRATUITOS</span>
 </div>
 """, unsafe_allow_html=True)
 
@@ -2820,22 +2992,46 @@ if data_ready:
                             has_player_data = True
                             matchup_title = f"{p['home_name']} vs. {p['away_name']}"
                             with st.expander(matchup_title, expanded=True):
+                                is_result_calibrated = bool(p.get("regulation_result_calibrated", False))
+                                state_class = "valid" if is_result_calibrated else ""
+                                state_label = p.get(
+                                    "regulation_result_method",
+                                    "Simulación original · sin calibración validada",
+                                )
+                                st.markdown(
+                                    f"<div class='result-state {state_class}'><span class='result-state-dot'></span>"
+                                    f"<strong>{html.escape(state_label)}</strong></div>",
+                                    unsafe_allow_html=True,
+                                )
+                                result_items = [
+                                    (f"Gana {p['home_name']}", float(p['regulation_home_win_prob'])),
+                                    ("Empate · 48 minutos", float(p['regulation_draw_prob'])),
+                                    (f"Gana {p['away_name']}", float(p['regulation_away_win_prob'])),
+                                ]
                                 result_cols = st.columns(3)
-                                result_cols[0].metric(
-                                    f"Gana {p['home_name']}",
-                                    f"{p['regulation_home_win_prob']:.1%}",
-                                )
-                                result_cols[1].metric(
-                                    "Empate (48 minutos)",
-                                    f"{p['regulation_draw_prob']:.1%}",
-                                )
-                                result_cols[2].metric(
-                                    f"Gana {p['away_name']}",
-                                    f"{p['regulation_away_win_prob']:.1%}",
-                                )
+                                for result_col, (result_label, result_probability) in zip(result_cols, result_items):
+                                    with result_col:
+                                        st.markdown(
+                                            f"<div class='result-outcome-label'>{html.escape(result_label)}</div>",
+                                            unsafe_allow_html=True,
+                                        )
+                                        st.metric("Probabilidad", f"{result_probability:.1%}")
+                                        st.progress(min(1.0, max(0.0, result_probability)))
+                                if is_result_calibrated:
+                                    st.caption(
+                                        f"Calibración contrastada en {p.get('regulation_result_sample_size', 0)} partidos de entrenamiento "
+                                        f"(incluyó {p.get('regulation_result_draw_count', 0)} juegos que llegaron a prórroga); "
+                                        f"validación temporal: {p.get('backtest_games', 0)} partidos. "
+                                        "Se conserva solo porque mejoró el Brier frente a la simulación original."
+                                    )
+                                else:
+                                    st.caption(
+                                        f"Se mantiene la simulación original: la calibración de 3 resultados no demostró una mejora "
+                                        f"suficiente en el bloque temporal de prueba. Muestra de validación: {p.get('backtest_games', 0)} partidos."
+                                    )
                                 st.caption(
-                                    "Probabilidades simuladas al terminar los 48 minutos. Esta salida de 3 resultados todavía no tiene "
-                                    "calibración histórica independiente; si hay empate, el partido va a prórroga y no existe empate final."
+                                    "Empate significa igualdad al terminar los 48 minutos. En ese caso se juega prórroga; "
+                                    "no existe empate como resultado final de un partido NBA."
                                 )
                     else:
                         for p in predictions:
