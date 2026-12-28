@@ -295,6 +295,82 @@ def _weighted_quantile(values: np.ndarray, weights: np.ndarray, quantile: float)
     return float(np.interp(float(np.clip(quantile, 0.0, 1.0)), cumulative, values))
 
 
+def _project_player_minutes(
+    minutes: np.ndarray, weights: np.ndarray,
+) -> tuple[float, float, float, bool, str]:
+    """Project minutes with a damped recent-role signal and preserve uncertainty."""
+    values = np.asarray(minutes, dtype=float).reshape(-1)
+    probability_weights = np.asarray(weights, dtype=float).reshape(-1)
+    valid = np.isfinite(values) & np.isfinite(probability_weights) & (values > 0) & (probability_weights > 0)
+    values, probability_weights = values[valid], probability_weights[valid]
+    if not len(values):
+        return 0.0, 0.0, 0.90, False, "Sin muestra"
+    probability_weights = probability_weights / probability_weights.sum()
+    baseline = float(np.dot(probability_weights, values))
+    recent_count = min(5, len(values))
+    recent_values = values[-recent_count:]
+    recent_age = np.arange(recent_count - 1, -1, -1, dtype=float)
+    recent_weights = np.power(0.5, recent_age / 2.5)
+    recent_weights = recent_weights / recent_weights.sum()
+    recent_mean = float(np.dot(recent_weights, recent_values))
+
+    prior_values = values[:-recent_count]
+    prior_weights = probability_weights[:-recent_count]
+    prior_mean = (
+        float(np.dot(prior_weights / prior_weights.sum(), prior_values))
+        if len(prior_values) >= 3 and float(prior_weights.sum()) > 0
+        else baseline
+    )
+    relative_change = (recent_mean - prior_mean) / max(prior_mean, 12.0)
+    role_shift = len(prior_values) >= 3 and abs(relative_change) >= 0.18
+    recent_blend = 0.70 if role_shift else 0.35
+    expected = recent_blend * recent_mean + (1.0 - recent_blend) * baseline
+    dispersion = 1.00 if role_shift else 0.90
+    trend = (
+        "Alza reciente" if role_shift and relative_change > 0
+        else "Baja reciente" if role_shift
+        else "Estable"
+    )
+    return baseline, float(expected), dispersion, bool(role_shift), trend
+
+
+def _adjusted_player_rates(
+    observed: np.ndarray,
+    minutes: np.ndarray,
+    baseline_history: pd.DataFrame | None,
+    stat: str,
+    role_shift: bool,
+) -> np.ndarray:
+    """Shrink noisy game-level rates toward the player's earlier-season rate."""
+    counts = np.asarray(observed, dtype=float).reshape(-1)
+    mins = np.asarray(minutes, dtype=float).reshape(-1)
+    rates = np.divide(counts, mins, out=np.zeros_like(counts), where=mins > 0)
+    if baseline_history is None or baseline_history.empty or stat not in baseline_history.columns:
+        return rates
+
+    prior_minutes = pd.to_numeric(
+        baseline_history.get("MIN_NUM", pd.Series(dtype=float)), errors="coerce"
+    ).to_numpy(float)
+    prior_counts = pd.to_numeric(baseline_history[stat], errors="coerce").to_numpy(float)
+    valid = np.isfinite(prior_minutes) & (prior_minutes > 0) & np.isfinite(prior_counts)
+    if int(valid.sum()) < 5 or float(prior_minutes[valid].sum()) < 120.0:
+        return rates
+
+    prior_minutes = prior_minutes[valid]
+    prior_counts = np.maximum(prior_counts[valid], 0.0)
+    age = np.arange(len(prior_minutes) - 1, -1, -1, dtype=float)
+    recency = np.power(0.5, age / 12.0)
+    prior_rate = float(np.dot(recency, prior_counts) / max(float(np.dot(recency, prior_minutes)), 1e-9))
+    if not np.isfinite(prior_rate) or prior_rate < 0:
+        return rates
+
+    prior_exposure_minutes = 45.0 if role_shift else 75.0
+    adjusted = (
+        np.maximum(counts, 0.0) + prior_rate * prior_exposure_minutes
+    ) / (mins + prior_exposure_minutes)
+    return np.maximum(adjusted, 0.0)
+
+
 def _fit_player_prop_calibrators(
     player_rows: pd.DataFrame | None, day: date,
 ) -> tuple[dict[str, LogisticRegression], dict[str, dict]]:
@@ -353,7 +429,9 @@ def _fit_player_prop_calibrators(
         if len(player) < 6:
             continue
         for position in range(5, len(player)):
-            prior = player.iloc[max(0, position - 15):position].copy()
+            previous = player.iloc[:position].copy()
+            prior = previous.tail(15).copy()
+            baseline_history = previous.iloc[:-len(prior)].copy() if len(previous) > len(prior) else previous.iloc[0:0].copy()
             target = player.iloc[position]
             prior_minutes = pd.to_numeric(prior["MIN_NUM"], errors="coerce").to_numpy(float)
             valid_minutes = np.isfinite(prior_minutes) & (prior_minutes > 0)
@@ -373,11 +451,15 @@ def _fit_player_prop_calibrators(
                 weights = base_weights[valid]
                 weights = weights / weights.sum()
                 mins = prior_minutes[valid]
-                expected_minutes = float(np.dot(weights, mins))
-                scenario_minutes = np.clip(
-                    expected_minutes + 0.85 * (mins - expected_minutes), 0.0, 55.0
+                base_minutes, expected_minutes, minute_dispersion, role_shift, _ = _project_player_minutes(
+                    mins, weights
                 )
-                rates = np.maximum(observed[valid], 0.0) / mins
+                scenario_minutes = np.clip(
+                    expected_minutes + minute_dispersion * (mins - base_minutes), 0.0, 55.0
+                )
+                rates = _adjusted_player_rates(
+                    observed[valid], mins, baseline_history, stat, role_shift
+                )
                 scenarios = np.rint(np.maximum(0.0, rates * scenario_minutes))
                 distributions[stat] = (scenarios.astype(float), weights)
 
@@ -404,9 +486,11 @@ def _fit_player_prop_calibrators(
                 weights = base_weights[common]
                 weights = weights / weights.sum()
                 mins = prior_minutes[common]
-                expected_minutes = float(np.dot(weights, mins))
+                base_minutes, expected_minutes, minute_dispersion, role_shift, _ = _project_player_minutes(
+                    mins, weights
+                )
                 scenario_minutes = np.clip(
-                    expected_minutes + 0.85 * (mins - expected_minutes), 0.0, 55.0
+                    expected_minutes + minute_dispersion * (mins - base_minutes), 0.0, 55.0
                 )
                 combo_scenarios = np.zeros(int(common.sum()), dtype=float)
                 actual_combo = 0.0
@@ -417,7 +501,9 @@ def _fit_player_prop_calibrators(
                     if target_value is None:
                         complete = False
                         break
-                    rates = np.maximum(prior_values, 0.0) / mins
+                    rates = _adjusted_player_rates(
+                        prior_values, mins, baseline_history, component, role_shift
+                    )
                     combo_scenarios += np.rint(np.maximum(0.0, rates * scenario_minutes))
                     actual_combo += target_value
                 if complete:
@@ -433,12 +519,20 @@ def _fit_player_prop_calibrators(
                     weights = base_weights[common]
                     weights = weights / weights.sum()
                     mins = prior_minutes[common]
-                    expected_minutes = float(np.dot(weights, mins))
-                    scenario_minutes = np.clip(
-                        expected_minutes + 0.85 * (mins - expected_minutes), 0.0, 55.0
+                    base_minutes, expected_minutes, minute_dispersion, role_shift, _ = _project_player_minutes(
+                        mins, weights
                     )
-                    fgm_scenarios = np.rint(np.maximum(0.0, fgm_values[common] / mins * scenario_minutes))
-                    fg3_scenarios = np.rint(np.maximum(0.0, fg3_values[common] / mins * scenario_minutes))
+                    scenario_minutes = np.clip(
+                        expected_minutes + minute_dispersion * (mins - base_minutes), 0.0, 55.0
+                    )
+                    fgm_rates = _adjusted_player_rates(
+                        fgm_values[common], mins, baseline_history, "FGM", role_shift
+                    )
+                    fg3_rates = _adjusted_player_rates(
+                        fg3_values[common], mins, baseline_history, "FG3M", role_shift
+                    )
+                    fgm_scenarios = np.rint(np.maximum(0.0, fgm_rates * scenario_minutes))
+                    fg3_scenarios = np.rint(np.maximum(0.0, fg3_rates * scenario_minutes))
                     distributions["FG2M"] = (np.maximum(0.0, fgm_scenarios - fg3_scenarios), weights)
 
             target_date = pd.Timestamp(target["GAME_DATE"])
@@ -669,7 +763,7 @@ def build_player_prop_lines(
     line_columns = [
         "Jugador", "Equipo", "Estado", "Estadística", "Minutos proyectados",
         "Proyección", "Línea", "Más (%)", "Menos (%)", "Muestra (PJ)",
-        "Muestra efectiva", "Calibración", "Último partido", "Ajuste rival (%)", "Calidad de muestra",
+        "Muestra efectiva", "Tendencia de minutos", "Calibración", "Último partido", "Ajuste rival (%)", "Calidad de muestra",
     ]
     excluded_columns = ["Jugador", "Equipo", "Estado", "Motivo"]
     missing_columns = ["Jugador", "Equipo", "Motivo", "Último partido"]
@@ -790,10 +884,13 @@ def build_player_prop_lines(
         weights = np.power(0.5, recency / 6.0)
         weights = weights / weights.sum()
         effective_sample_size = float(1.0 / np.sum(np.square(weights)))
-        expected_minutes = float(np.dot(weights, minutes))
+        baseline_history = group.iloc[:-len(logs)].copy() if len(group) > len(logs) else group.iloc[0:0].copy()
+        base_minutes, expected_minutes, minute_dispersion, role_shift, minute_trend = _project_player_minutes(
+            minutes, weights
+        )
         sample_index = rng.choice(len(logs), size=draws_count, replace=True, p=weights)
         sampled_minutes = np.clip(
-            expected_minutes + 0.85 * (minutes[sample_index] - expected_minutes),
+            expected_minutes + minute_dispersion * (minutes[sample_index] - base_minutes),
             0.0, 55.0,
         )
         quality = (
@@ -818,23 +915,25 @@ def build_player_prop_lines(
                 observed = observed_series.to_numpy(dtype=float)
                 stat_sample_index = sample_index
                 stat_sampled_minutes = sampled_minutes
+                stat_minutes = minutes
             else:
                 stat_weights = weights[valid_stat]
                 stat_weights = stat_weights / stat_weights.sum()
                 stat_minutes = minutes[valid_stat]
-                stat_expected_minutes = float(np.dot(stat_weights, stat_minutes))
+                stat_base_minutes, stat_expected_minutes, stat_dispersion, _, _ = _project_player_minutes(
+                    stat_minutes, stat_weights
+                )
                 stat_sample_index = rng.choice(
                     int(valid_stat.sum()), size=draws_count, replace=True, p=stat_weights
                 )
                 stat_sampled_minutes = np.clip(
                     stat_expected_minutes
-                    + 0.85 * (stat_minutes[stat_sample_index] - stat_expected_minutes),
+                    + stat_dispersion * (stat_minutes[stat_sample_index] - stat_base_minutes),
                     0.0, 55.0,
                 )
                 observed = observed_series.to_numpy(dtype=float)[valid_stat]
-            rates = np.divide(
-                observed, minutes[valid_stat],
-                out=np.zeros_like(observed, dtype=float), where=minutes[valid_stat] > 0
+            rates = _adjusted_player_rates(
+                observed, stat_minutes, baseline_history, stat, role_shift
             )
             factor = float(factor_map.get(stat, 1.0))
             if not np.isfinite(factor):
@@ -889,6 +988,7 @@ def build_player_prop_lines(
                     "Menos (%)": p_under * 100.0,
                     "Muestra (PJ)": int(len(logs)),
                     "Muestra efectiva": effective_sample_size,
+                    "Tendencia de minutos": minute_trend,
                     "Calibración": calibration_label,
                     "Último partido": latest_date.date().isoformat(),
                     "Ajuste rival (%)": float(factor_map.get(stat, 1.0)) * 100.0,
