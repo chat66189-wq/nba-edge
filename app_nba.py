@@ -3072,6 +3072,10 @@ if data_ready:
                                         "Peso del ajuste (%)": st.column_config.NumberColumn(format="%.1f%%"),
                                     },
                                 )
+                                st.caption(
+                                    "El peso del ajuste (%) indica cuánto se mezcla la calibración histórica con la frecuencia empírica. "
+                                    "No es la probabilidad de acierto; la muestra efectiva corresponde a esta estadística concreta."
+                                )
                     if not has_player_data:
                         st.info(
                             "No hay datos suficientes para mostrar este apartado en los partidos seleccionados."
