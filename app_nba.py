@@ -2980,8 +2980,9 @@ if data_ready:
 
             st.subheader("Mercados individuales · jugadores")
             st.caption(
-                "Distribuciones basadas en hasta los últimos 15 partidos del jugador y minutos recientes. Cuando la validación cronológica demuestra una mejora del Brier, se aplica calibración histórica global por mercado; si no, el porcentaje se contrae conservadoramente hacia 50%. "
-                "Se muestran la muestra efectiva y el método de calibración. Las líneas .5 son referencias del modelo, no líneas de una casa. "
+                "Distribuciones basadas en hasta los últimos 15 partidos del jugador y minutos recientes. Cada estadística usa su propia muestra efectiva; las combinadas se limitan al componente con menos datos. "
+                "La calibración histórica se pondera por la mejora de Brier y la evidencia del jugador; sin calibrador válido, el porcentaje se contrae conservadoramente hacia 50%. "
+                "Se muestran la muestra efectiva, el método y el peso del ajuste. Las líneas .5 son referencias del modelo, no líneas de una casa. "
                 "GTD = porcentaje condicionado a que el jugador participe; OUT no recibe mercados. Ningún porcentaje garantiza acierto ni demuestra valor +EV."
             )
             player_market_names = ["Resultado", "Puntos", "Asistencias", "Rebotes", "Tapones", "Robos", "Dobles anotados", "Triples anotados", "Tiros de campo anotados", "Tiros libres anotados", "Pérdidas", "Rebotes ofensivos", "Rebotes defensivos", "Puntos + Rebotes + Asistencias", "Puntos + Rebotes", "Puntos + Asistencias", "Rebotes + Asistencias", "Robos + Tapones"]
@@ -3068,7 +3069,12 @@ if data_ready:
                                         "Menos (%)": st.column_config.NumberColumn(format="%.1f%%"),
                                         "Ajuste rival (%)": st.column_config.NumberColumn(format="%.1f%%"),
                                         "Muestra efectiva": st.column_config.NumberColumn(format="%.1f"),
+                                        "Peso del ajuste (%)": st.column_config.NumberColumn(format="%.1f%%"),
                                     },
+                                )
+                                st.caption(
+                                    "El peso del ajuste (%) indica cuánto se mezcla la calibración histórica con la frecuencia empírica. "
+                                    "No es la probabilidad de acierto; la muestra efectiva corresponde a esta estadística concreta."
                                 )
                     if not has_player_data:
                         st.info(
