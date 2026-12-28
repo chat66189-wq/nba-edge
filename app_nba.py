@@ -3472,6 +3472,7 @@ if data_ready:
                 st.markdown("""
 - **MAE/RMSE:** error de proyección en unidades del mercado.
 - **Brier/Log-Loss:** comparan la probabilidad original, la calibración y el ajuste conservador en el bloque cronológico reservado. Se selecciona el método con mejor Brier; ese bloque participa en la selección y no debe considerarse una auditoría externa definitiva.
+- **Resultado (48 minutos):** usa tres clases (local, empate reglamentario y visitante). Su Brier se normaliza por clase; una prórroga se etiqueta como empate al terminar el tiempo regular, no como victoria final.
 - **Hándicap:** se evalúa el margen a línea 0 como proxy. No se dispone de líneas históricas de mercado para medir CLV ni rentabilidad real de spreads.
 - **OT:** las estadísticas de partidos con prórroga se separan aproximadamente por minutos de equipo (240 frente a 265, 290, etc.). No equivale a reconstruir cada evento de los periodos extra.
 - **Lesiones históricas:** este backtest no reconstruye reportes históricos de lesiones prepartido; los ajustes de lesiones solo se aplican en la predicción actual.
