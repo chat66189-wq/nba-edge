@@ -1371,8 +1371,12 @@ def calculate_backtest(
         one_hot = np.eye(3, dtype=float)[labels]
         raw_brier = float(np.mean(np.mean(np.square(raw_probs - one_hot), axis=1)))
         adjusted_brier = float(np.mean(np.mean(np.square(adjusted_probs - one_hot), axis=1)))
-        raw_logloss = float(log_loss(labels, np.clip(raw_probs, 1e-6, 1.0), labels=[0, 1, 2]))
-        adjusted_logloss = float(log_loss(labels, np.clip(adjusted_probs, 1e-6, 1.0), labels=[0, 1, 2]))
+        raw_probs_safe = np.clip(raw_probs, 1e-6, 1.0)
+        raw_probs_safe = raw_probs_safe / raw_probs_safe.sum(axis=1, keepdims=True)
+        adjusted_probs_safe = np.clip(adjusted_probs, 1e-6, 1.0)
+        adjusted_probs_safe = adjusted_probs_safe / adjusted_probs_safe.sum(axis=1, keepdims=True)
+        raw_logloss = float(log_loss(labels, raw_probs_safe, labels=[0, 1, 2]))
+        adjusted_logloss = float(log_loss(labels, adjusted_probs_safe, labels=[0, 1, 2]))
         if regulation_calibrator and adjusted_brier <= raw_brier - 0.001:
             selected_brier, selected_logloss = adjusted_brier, adjusted_logloss
             result_adjustment_status = "Calibrador 3 resultados validado"
