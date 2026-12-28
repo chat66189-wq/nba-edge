@@ -938,7 +938,10 @@ def build_player_prop_lines(
             factor = float(factor_map.get(stat, 1.0))
             if not np.isfinite(factor):
                 factor = 1.0
-            factor = float(np.clip(factor, 0.90, 1.10))
+            pace_factor = float(factor_map.get("PACE", 1.0))
+            if not np.isfinite(pace_factor):
+                pace_factor = 1.0
+            factor = float(np.clip(factor * pace_factor, 0.90, 1.10))
             simulated_by_stat[stat] = np.rint(np.maximum(
                 0.0, rates[stat_sample_index] * stat_sampled_minutes * factor
             ))
