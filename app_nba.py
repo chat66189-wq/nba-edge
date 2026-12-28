@@ -27,6 +27,7 @@ Notas metodológicas importantes:
 - El modelo no valida lesiones que el reporte no contenga y no garantiza rentabilidad.
 """
 
+import html
 import io
 import json
 import logging
@@ -62,6 +63,7 @@ from nba_injury_parser import parse_injury_report_text
 from nba_advanced import (
     WeightedEnsemble, learn_ensemble_weights, fit_market_calibrators,
     calibrate_probability, calibrate_settlement_probabilities,
+    fit_regulation_result_calibrator, calibrate_regulation_outcomes,
     sample_joint_residuals, simulation_summary, best_over_under_pick,
 )
 from nba_roster import (current_team_player_history, normalize_team_abbreviation,
@@ -890,6 +892,7 @@ class NBAEngine:
     train_rows: pd.DataFrame
     prediction_day: date
     probability_shrink_keys: set[str] = field(default_factory=set)
+    regulation_result_calibrator: Dict[str, Any] = field(default_factory=dict)
 
 
 def _pair_rows(rows: pd.DataFrame) -> pd.DataFrame:
@@ -1149,6 +1152,7 @@ def calculate_backtest(
     test_rows: pd.DataFrame, models: Dict[str, Any], bundle: ResidualBundle,
     overtime_pool: np.ndarray, n_sims: int = N_BACKTEST_SIMULATIONS,
     calibrators: Optional[Dict[str, LogisticRegression]] = None,
+    regulation_calibrator: Optional[Dict[str, Any]] = None,
 ) -> Tuple[pd.DataFrame, int]:
     if test_rows.empty:
         return pd.DataFrame(), 0
@@ -1177,6 +1181,9 @@ def calculate_backtest(
     }
     event_p: Dict[str, List[float]] = {key: [] for key in event_y}
     event_p_raw: Dict[str, List[float]] = {key: [] for key in event_y}
+    regulation_result_y: List[int] = []
+    regulation_result_raw: List[List[float]] = []
+    regulation_result_adjusted: List[List[float]] = []
 
     for game_no, (_, game) in enumerate(pairs.iterrows()):
         ph = {stat: float(game[f"PRED_{stat}_HOME"]) for stat in TARGETS}
@@ -1185,6 +1192,40 @@ def calculate_backtest(
             ph, pa, bundle, overtime_pool, n=n_sims,
             seed=RANDOM_SEED + game_no * 17,
         )
+
+        # Resultado de 48 minutos: MIN > 240 identifica que el juego llegó a OT.
+        # En esos partidos la etiqueta reglamentaria es empate, nunca el ganador final.
+        try:
+            home_minutes = float(game["MIN_NUM_HOME"])
+            away_minutes = float(game["MIN_NUM_AWAY"])
+            actual_reg_margin = float(game["REG_PTS_HOME"] - game["REG_PTS_AWAY"])
+            predicted_reg_margin = float(game["PRED_PTS_HOME"] - game["PRED_PTS_AWAY"])
+            if np.isfinite([home_minutes, away_minutes, actual_reg_margin, predicted_reg_margin]).all():
+                regulation_draw = home_minutes > 240.5 or away_minutes > 240.5
+                if regulation_draw:
+                    regulation_outcome = 1
+                elif actual_reg_margin > 0:
+                    regulation_outcome = 2
+                elif actual_reg_margin < 0:
+                    regulation_outcome = 0
+                else:
+                    regulation_outcome = None
+                if regulation_outcome is not None:
+                    raw_three_way = [
+                        float(sim["regulation_home_win_probability"]),
+                        float(sim["regulation_draw_probability"]),
+                        float(sim["regulation_away_win_probability"]),
+                    ]
+                    adjusted_three_way = calibrate_regulation_outcomes(
+                        regulation_calibrator, *raw_three_way,
+                        predicted_margin=predicted_reg_margin,
+                    )
+                    regulation_result_y.append(regulation_outcome)
+                    regulation_result_raw.append(raw_three_way)
+                    regulation_result_adjusted.append(list(adjusted_three_way))
+        except (KeyError, TypeError, ValueError):
+            pass
+
         actual_h_pts, actual_a_pts = float(game["PTS_HOME"]), float(game["PTS_AWAY"])
         actual_margin = actual_h_pts - actual_a_pts
         actual_total_pts = actual_h_pts + actual_a_pts
@@ -1323,6 +1364,32 @@ def calculate_backtest(
             "MAE": team_mae, "RMSE": team_rmse,
             **team_diagnostics, "Muestras": len(team_actual[stat]),
         })
+    if regulation_result_y:
+        labels = np.asarray(regulation_result_y, dtype=int)
+        raw_probs = np.asarray(regulation_result_raw, dtype=float)
+        adjusted_probs = np.asarray(regulation_result_adjusted, dtype=float)
+        one_hot = np.eye(3, dtype=float)[labels]
+        raw_brier = float(np.mean(np.mean(np.square(raw_probs - one_hot), axis=1)))
+        adjusted_brier = float(np.mean(np.mean(np.square(adjusted_probs - one_hot), axis=1)))
+        raw_logloss = float(log_loss(labels, np.clip(raw_probs, 1e-6, 1.0), labels=[0, 1, 2]))
+        adjusted_logloss = float(log_loss(labels, np.clip(adjusted_probs, 1e-6, 1.0), labels=[0, 1, 2]))
+        if regulation_calibrator and adjusted_brier <= raw_brier - 0.001:
+            selected_brier, selected_logloss = adjusted_brier, adjusted_logloss
+            result_adjustment_status = "Calibrador 3 resultados validado"
+        else:
+            selected_brier, selected_logloss = raw_brier, raw_logloss
+            result_adjustment_status = "Sin mejora / sin evidencia"
+        records.append({
+            "Mercado": "Resultado (48 minutos)",
+            "MAE": np.nan,
+            "RMSE": np.nan,
+            "Brier": selected_brier,
+            "Log-Loss": selected_logloss,
+            "Brier sin calibrar": raw_brier,
+            "Brier ajustado": selected_brier,
+            "Ajuste probabilístico": result_adjustment_status,
+            "Muestras": len(labels),
+        })
     return pd.DataFrame(records), len(pairs)
 
 def _recency_sample_weights(
@@ -1376,11 +1443,16 @@ def fit_engine(rows: pd.DataFrame, day: date) -> NBAEngine:
     overtime_pool = _build_overtime_pool(calibration)
     cal_pairs = _pair_rows(calibration)
     calibrator = _calibration_probability(cal_pairs)
+    regulation_result_calibrator = fit_regulation_result_calibrator(cal_pairs)
 
     # Backtest: último 20% cronológico reservado; no interviene en el ajuste ni calibración.
     backtest, backtest_games = calculate_backtest(
-        test, base_models, residual_bundle, overtime_pool, calibrators=calibrator
+        test, base_models, residual_bundle, overtime_pool,
+        calibrators=calibrator, regulation_calibrator=regulation_result_calibrator,
     )
+    result_row = backtest.loc[backtest["Mercado"] == "Resultado (48 minutos)"] if not backtest.empty else pd.DataFrame()
+    if result_row.empty or str(result_row.iloc[0].get("Ajuste probabilístico", "")) != "Calibrador 3 resultados validado":
+        regulation_result_calibrator = {}
     # Un calibrador solo llega a producción cuando mejora Brier en el bloque
     # cronológico reservado; de lo contrario se conserva la probabilidad cruda.
     market_calibration_keys = {
@@ -1421,6 +1493,7 @@ def fit_engine(rows: pd.DataFrame, day: date) -> NBAEngine:
         models=production_models, residuals=residual_bundle, overtime_pool=overtime_pool,
         calibrator=calibrator, backtest=backtest, backtest_games=backtest_games,
         train_rows=data, prediction_day=day, probability_shrink_keys=probability_shrink_keys,
+        regulation_result_calibrator=regulation_result_calibrator,
     )
 
 
@@ -1680,6 +1753,17 @@ def predict_match(
         higher_is_win=True,
         effective_sample_size=calibration_sample_size if has_margin_adjustment else None,
     )
+    regulation_raw = (
+        float(sims["regulation_home_win_probability"]),
+        float(sims["regulation_draw_probability"]),
+        float(sims["regulation_away_win_probability"]),
+    )
+    regulation_probs = calibrate_regulation_outcomes(
+        engine.regulation_result_calibrator,
+        *regulation_raw,
+        predicted_margin=float(np.mean(sims["regulation_margin"])),
+    )
+    regulation_result_is_calibrated = bool(engine.regulation_result_calibrator)
     sim_summary = simulation_summary(sims)
     model_weights = {
         stat: {name: float(weight) for name, weight in zip(model.names, model.weights)}
@@ -1698,9 +1782,16 @@ def predict_match(
         "home_win_prob": calibrated_win, "away_win_prob": 1.0 - calibrated_win,
         "calibration_sample_size": calibration_sample_size,
         "probability_shrink_keys": sorted(engine.probability_shrink_keys),
-        "regulation_home_win_prob": float(sims["regulation_home_win_probability"]),
-        "regulation_draw_prob": float(sims["regulation_draw_probability"]),
-        "regulation_away_win_prob": float(sims["regulation_away_win_probability"]),
+        "regulation_home_win_prob": float(regulation_probs[0]),
+        "regulation_draw_prob": float(regulation_probs[1]),
+        "regulation_away_win_prob": float(regulation_probs[2]),
+        "regulation_result_calibrated": regulation_result_is_calibrated,
+        "regulation_result_method": (
+            "Calibración de 3 resultados validada" if regulation_result_is_calibrated
+            else "Simulación original · sin calibración validada"
+        ),
+        "regulation_result_sample_size": int(engine.regulation_result_calibrator.get("sample_size", 0)),
+        "regulation_result_draw_count": int(engine.regulation_result_calibrator.get("draw_count", 0)),
         "expected_margin_home": float(np.mean(sims["margin"])),
         "fair_handicap_home": float(np.mean(sims["margin"])),
         "fair_handicap_away": -float(np.mean(sims["margin"])),
