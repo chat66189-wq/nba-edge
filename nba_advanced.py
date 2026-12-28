@@ -180,8 +180,9 @@ def calibrate_settlement_probabilities(
     p_push: float,
     p_loss: float,
     higher_is_win: bool = True,
+    effective_sample_size: float | None = None,
 ) -> tuple[float, float, float]:
-    """Calibra la probabilidad condicional de ganar y mantiene intacta la masa de push."""
+    """Calibrate settlement odds; shrink uncalibrated probabilities when sample size is known."""
     win = max(0.0, float(p_win))
     push = max(0.0, float(p_push))
     loss = max(0.0, float(p_loss))
@@ -189,7 +190,19 @@ def calibrate_settlement_probabilities(
     if decisive <= 0:
         return 0.0, 1.0, 0.0
     raw_higher = win / decisive if higher_is_win else loss / decisive
-    calibrated_higher = calibrate_probability(calibrators, market_key, raw_higher)
+    model = (calibrators or {}).get(market_key)
+    if model is not None:
+        calibrated_higher = calibrate_probability(calibrators, market_key, raw_higher)
+    elif effective_sample_size is not None and np.isfinite(float(effective_sample_size)):
+        # Monte Carlo draw count is not independent evidence. Use the historical
+        # residual-pool size and a neutral prior to temper unsupported tail probabilities.
+        evidence = float(np.clip(effective_sample_size, 1.0, 200.0))
+        prior_strength = 15.0
+        calibrated_higher = (
+            raw_higher * evidence + 0.5 * prior_strength
+        ) / (evidence + prior_strength)
+    else:
+        calibrated_higher = raw_higher
     calibrated_win = decisive * (calibrated_higher if higher_is_win else 1.0 - calibrated_higher)
     calibrated_loss = decisive - calibrated_win
     total = calibrated_win + push + calibrated_loss
@@ -203,6 +216,7 @@ def best_over_under_pick(
     projected_mean: float,
     calibrators: Mapping[str, LogisticRegression] | None,
     market_key: str,
+    effective_sample_size: float | None = None,
 ) -> dict[str, float | str]:
     """Elige Más/Menos con mayor probabilidad en la línea de medio punto del modelo.
 
@@ -222,7 +236,8 @@ def best_over_under_pick(
     p_under = float(np.mean(under_wins))
     p_push = float(np.mean(pushes))
     p_over, p_push, p_under = calibrate_settlement_probabilities(
-        calibrators, market_key, p_over, p_push, p_under, higher_is_win=True
+        calibrators, market_key, p_over, p_push, p_under,
+        higher_is_win=True, effective_sample_size=effective_sample_size,
     )
     choose_over = p_over >= p_under
     chosen_probability = p_over if choose_over else p_under
