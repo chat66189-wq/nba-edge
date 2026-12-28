@@ -1167,9 +1167,12 @@ def calculate_backtest(
         "margin": [], "total_pts": [], "team_pts": [],
         **{stat: [] for stat in stat_metrics},
     }
+    team_actual: Dict[str, List[float]] = {stat: [] for stat in stat_metrics}
+    team_predicted: Dict[str, List[float]] = {stat: [] for stat in stat_metrics}
     event_y: Dict[str, List[int]] = {
         key: [] for key in ["ml", "spread", "total_pts", "team_pts"]
         + [f"stat_total_{stat}" for stat in stat_metrics]
+        + [f"stat_team_{stat}" for stat in stat_metrics]
     }
     event_p: Dict[str, List[float]] = {key: [] for key in event_y}
 
@@ -1223,6 +1226,18 @@ def calculate_backtest(
             event_p[f"stat_total_{stat}"].append(
                 calibrate_probability(calibrators, f"stat_total_{stat}", raw_over)
             )
+            for side in ("HOME", "AWAY"):
+                side_key = side.lower()
+                actual_side = float(game[f"{stat}_{side}"])
+                simulated_side = np.asarray(sim[side_key][stat], dtype=float)
+                predicted_side = float(np.mean(simulated_side))
+                team_actual[stat].append(actual_side)
+                team_predicted[stat].append(predicted_side)
+                raw_side_over = float(np.mean(simulated_side > predicted_side))
+                event_y[f"stat_team_{stat}"].append(int(actual_side > predicted_side))
+                event_p[f"stat_team_{stat}"].append(
+                    calibrate_probability(calibrators, f"stat_team_{stat}", raw_side_over)
+                )
 
     records = []
     base_metrics = [
@@ -1245,6 +1260,15 @@ def calculate_backtest(
         records.append({
             "Mercado": STAT_LABELS.get(stat, stat), "MAE": mae, "RMSE": rmse,
             "Brier": brier, "Log-Loss": ll, "Muestras": len(all_actual[stat]),
+        })
+        team_key = f"stat_team_{stat}"
+        team_mae, team_rmse = _regression_metrics(team_actual[stat], team_predicted[stat])
+        team_brier, team_ll = _probability_metrics(event_y[team_key], event_p[team_key])
+        records.append({
+            "Mercado": f"{STAT_LABELS.get(stat, stat)} por equipo",
+            "MAE": team_mae, "RMSE": team_rmse,
+            "Brier": team_brier, "Log-Loss": team_ll,
+            "Muestras": len(team_actual[stat]),
         })
     return pd.DataFrame(records), len(pairs)
 
