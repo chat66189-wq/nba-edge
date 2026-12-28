@@ -524,6 +524,8 @@ def _fit_player_prop_calibrators(
                 if int(common.sum()) >= max(5, int(np.ceil(len(prior) * 0.60))):
                     weights = base_weights[common]
                     weights = weights / weights.sum()
+                    effective_sample_sizes_by_stat["FG2M"] = float(1.0 / np.sum(np.square(weights)))
+                    sample_counts_by_stat["FG2M"] = int(common.sum())
                     mins = prior_minutes[common]
                     base_minutes, expected_minutes, minute_dispersion, role_shift, _ = _project_player_minutes(
                         mins, weights
@@ -623,20 +625,63 @@ def _fit_player_prop_calibrators(
 
 
 def _calibrate_player_probability(
-    raw_probability: float, market: str, calibrators: dict[str, LogisticRegression],
+    raw_probability: float,
+    market: str,
+    calibrators: dict[str, LogisticRegression],
     effective_sample_size: float,
-) -> tuple[float, str]:
+    calibration_diagnostics: dict[str, dict] | None = None,
+    role_shift: bool = False,
+) -> tuple[float, str, float]:
+    """Blend validated calibration with raw evidence according to sample reliability.
+
+    A global player-prop calibrator can improve the average Brier score while a
+    particular player's recent sample is still small or unstable. Its correction
+    is damped by the player's effective sample size and by the measured
+    out-of-sample Brier gain. The last value is the adjustment weight, not a
+    probability that the pick will win.
+    """
     raw = float(np.clip(raw_probability, 0.001, 0.999))
+    n_eff = max(1.0, float(effective_sample_size))
     model = calibrators.get(market)
+    diagnostic = (calibration_diagnostics or {}).get(market, {})
+
     if model is not None:
         x = np.array([[_player_prop_logit(raw)]], dtype=float)
         calibrated = float(model.predict_proba(x)[0, 1])
-        return float(np.clip(calibrated, 0.001, 0.999)), "Histórica (Brier fuera de muestra)"
-    # Sin evidencia suficiente para calibrar, se aplica contracción beta hacia 50%.
-    n_eff = max(1.0, float(effective_sample_size))
+        training_rows = max(0.0, float(diagnostic.get("Muestras", 0) or 0))
+        brier_gain = max(0.0, float(diagnostic.get("Mejora Brier", 0) or 0))
+        player_reliability = n_eff / (n_eff + 4.0)
+        calibration_sample_reliability = float(
+            np.sqrt(np.clip(training_rows / 500.0, 0.0, 1.0))
+        )
+        validation_reliability = float(
+            np.clip(brier_gain / (brier_gain + 0.002), 0.15, 0.85)
+        )
+        stability_factor = 0.75 if role_shift else 1.0
+        adjustment_weight = float(np.clip(
+            player_reliability
+            * calibration_sample_reliability
+            * validation_reliability
+            * stability_factor,
+            0.0,
+            0.75,
+        ))
+        blended = raw + adjustment_weight * (calibrated - raw)
+        return (
+            float(np.clip(blended, 0.001, 0.999)),
+            "Histórica validada · ajuste ponderado",
+            adjustment_weight * 100.0,
+        )
+
+    # Si no hay calibrador validado, contraer suavemente hacia 50%.
     prior_strength = 5.0
-    conservative = (raw * n_eff + 0.5 * prior_strength) / (n_eff + prior_strength)
-    return float(np.clip(conservative, 0.001, 0.999)), "Conservadora (muestra limitada)"
+    prior_weight = prior_strength / (n_eff + prior_strength)
+    conservative = raw + prior_weight * (0.5 - raw)
+    return (
+        float(np.clip(conservative, 0.001, 0.999)),
+        "Conservadora (muestra limitada)",
+        prior_weight * 100.0,
+    )
 
 
 def format_signed_half_line(value: float) -> str:
@@ -769,7 +814,7 @@ def build_player_prop_lines(
     line_columns = [
         "Jugador", "Equipo", "Estado", "Estadística", "Minutos proyectados",
         "Proyección", "Línea", "Más (%)", "Menos (%)", "Muestra (PJ)",
-        "Muestra efectiva", "Tendencia de minutos", "Calibración", "Último partido", "Ajuste rival (%)", "Calidad de muestra",
+        "Muestra efectiva", "Peso del ajuste (%)", "Tendencia de minutos", "Calibración", "Último partido", "Ajuste rival (%)", "Calidad de muestra",
     ]
     excluded_columns = ["Jugador", "Equipo", "Estado", "Motivo"]
     missing_columns = ["Jugador", "Equipo", "Motivo", "Último partido"]
@@ -909,19 +954,23 @@ def build_player_prop_lines(
         )
 
         simulated_by_stat: dict[str, np.ndarray] = {}
+        effective_sample_sizes_by_stat: dict[str, float] = {}
+        sample_counts_by_stat: dict[str, int] = {}
         for stat in base_stat_labels:
             if stat not in logs.columns:
                 continue
             observed_series = pd.to_numeric(logs[stat], errors="coerce")
             # Missing source values are excluded and reweighted; they are never turned into zero.
             valid_stat = observed_series.notna().to_numpy()
-            if int(valid_stat.sum()) < max(3, int(np.ceil(len(logs) * 0.60))):
+            stat_sample_count = int(valid_stat.sum())
+            if stat_sample_count < max(3, int(np.ceil(len(logs) * 0.60))):
                 continue
             if bool(valid_stat.all()):
                 observed = observed_series.to_numpy(dtype=float)
                 stat_sample_index = sample_index
                 stat_sampled_minutes = sampled_minutes
                 stat_minutes = minutes
+                stat_weights = weights
             else:
                 stat_weights = weights[valid_stat]
                 stat_weights = stat_weights / stat_weights.sum()
@@ -938,6 +987,8 @@ def build_player_prop_lines(
                     0.0, 55.0,
                 )
                 observed = observed_series.to_numpy(dtype=float)[valid_stat]
+            effective_sample_sizes_by_stat[stat] = float(1.0 / np.sum(np.square(stat_weights)))
+            sample_counts_by_stat[stat] = stat_sample_count
             rates = _adjusted_player_rates(
                 observed, stat_minutes, baseline_history, stat, role_shift
             )
@@ -981,10 +1032,24 @@ def build_player_prop_lines(
             market_lines = np.arange(first_line, last_line + 0.01, 1.0)
             for market_line in market_lines:
                 raw_p_over = float(np.mean(simulated > market_line))
-                p_over, calibration_label = _calibrate_player_probability(
-                    raw_p_over, stat, player_calibrators, effective_sample_size
+                stat_effective_sample_size = effective_sample_sizes_by_stat.get(
+                    stat, effective_sample_size
+                )
+                stat_sample_count = sample_counts_by_stat.get(stat, len(logs))
+                p_over, calibration_label, adjustment_weight = _calibrate_player_probability(
+                    raw_p_over,
+                    stat,
+                    player_calibrators,
+                    stat_effective_sample_size,
+                    _player_calibration_diagnostics,
+                    role_shift=role_shift,
                 )
                 p_under = 1.0 - p_over
+                stat_quality = (
+                    "Alta" if stat_sample_count >= 10 and stat_effective_sample_size >= 7.0
+                    else "Media" if stat_sample_count >= 5 and stat_effective_sample_size >= 3.5
+                    else "Baja"
+                )
                 records.append({
                     "Jugador": player_name,
                     "Equipo": team_code,
@@ -995,13 +1060,14 @@ def build_player_prop_lines(
                     "Línea": round(float(market_line), 1),
                     "Más (%)": p_over * 100.0,
                     "Menos (%)": p_under * 100.0,
-                    "Muestra (PJ)": int(len(logs)),
-                    "Muestra efectiva": effective_sample_size,
+                    "Muestra (PJ)": stat_sample_count,
+                    "Muestra efectiva": stat_effective_sample_size,
+                    "Peso del ajuste (%)": adjustment_weight,
                     "Tendencia de minutos": minute_trend,
                     "Calibración": calibration_label,
                     "Último partido": latest_date.date().isoformat(),
                     "Ajuste rival (%)": float(factor_map.get(stat, 1.0)) * 100.0,
-                    "Calidad de muestra": quality,
+                    "Calidad de muestra": stat_quality,
                 })
 
     # Keep official/manual absences visible even when they cannot receive a data-backed projection.
