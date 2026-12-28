@@ -35,7 +35,7 @@ import math
 import re
 import time
 import unicodedata
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
@@ -889,6 +889,7 @@ class NBAEngine:
     backtest_games: int
     train_rows: pd.DataFrame
     prediction_day: date
+    probability_shrink_keys: set[str] = field(default_factory=set)
 
 
 def _pair_rows(rows: pd.DataFrame) -> pd.DataFrame:
@@ -1266,24 +1267,42 @@ def calculate_backtest(
         ("Total puntos", "total_pts", "total_pts"),
         ("Puntos por equipo", "team_pts", "team_pts"),
     ]
-    def probability_diagnostics(event_key: str) -> dict:
-        raw_brier, raw_ll = _probability_metrics(event_y[event_key], event_p_raw[event_key])
-        calibrated_brier, calibrated_ll = _probability_metrics(event_y[event_key], event_p[event_key])
-        calibration_improves = (
-            np.isfinite(raw_brier) and np.isfinite(calibrated_brier)
-            and (raw_brier - calibrated_brier) >= 0.001
-        )
+    def probability_diagnostics(event_key: str, market_key: str) -> dict:
+        outcomes = event_y[event_key]
+        raw_values = np.asarray(event_p_raw[event_key], dtype=float)
+        raw_brier, raw_ll = _probability_metrics(outcomes, raw_values)
+        adjusted_values = np.asarray(event_p[event_key], dtype=float)
+        adjusted_brier, adjusted_ll = _probability_metrics(outcomes, adjusted_values)
+        shrink_values = np.asarray([
+            calibrate_settlement_probabilities(
+                {}, market_key, value, 0.0, 1.0 - value,
+                higher_is_win=True, effective_sample_size=len(bundle.independent),
+            )[0]
+            for value in raw_values
+        ], dtype=float)
+        shrink_brier, shrink_ll = _probability_metrics(outcomes, shrink_values)
+        has_calibrator = market_key in (calibrators or {})
+        if has_calibrator and adjusted_brier <= shrink_brier - 0.001:
+            selected_brier, selected_ll = adjusted_brier, adjusted_ll
+            adjustment_status = "Calibrador validado"
+        elif shrink_brier <= raw_brier - 0.001:
+            selected_brier, selected_ll = shrink_brier, shrink_ll
+            adjustment_status = "Ajuste conservador validado"
+        else:
+            selected_brier, selected_ll = raw_brier, raw_ll
+            adjustment_status = "Sin mejora / sin evidencia"
         return {
-            "Brier": calibrated_brier if calibration_improves else raw_brier,
-            "Log-Loss": calibrated_ll if calibration_improves else raw_ll,
+            "Brier": selected_brier,
+            "Log-Loss": selected_ll,
             "Brier sin calibrar": raw_brier,
-            "Brier calibrado": calibrated_brier,
-            "Ajuste probabilístico": "Mejora fuera de muestra" if calibration_improves else "No mejora / sin evidencia",
+            "Brier ajustado": selected_brier,
+            "Ajuste probabilístico": adjustment_status,
         }
 
     for label, actual_key, event_key in base_metrics:
         mae, rmse = _regression_metrics(all_actual[actual_key], all_pred[actual_key])
-        diagnostics = probability_diagnostics(event_key)
+        market_key = {"Moneyline": "margin", "Hándicap (línea 0)": "margin", "Total puntos": "total_pts", "Puntos por equipo": "team_pts"}[label]
+        diagnostics = probability_diagnostics(event_key, market_key)
         records.append({
             "Mercado": label, "MAE": mae, "RMSE": rmse,
             **diagnostics, "Muestras": len(all_actual[actual_key]),
@@ -1291,14 +1310,14 @@ def calculate_backtest(
     for stat in stat_metrics:
         mae, rmse = _regression_metrics(all_actual[stat], all_pred[stat])
         event_key = f"stat_total_{stat}"
-        diagnostics = probability_diagnostics(event_key)
+        diagnostics = probability_diagnostics(event_key, event_key)
         records.append({
             "Mercado": STAT_LABELS.get(stat, stat), "MAE": mae, "RMSE": rmse,
             **diagnostics, "Muestras": len(all_actual[stat]),
         })
         team_key = f"stat_team_{stat}"
         team_mae, team_rmse = _regression_metrics(team_actual[stat], team_predicted[stat])
-        team_diagnostics = probability_diagnostics(team_key)
+        team_diagnostics = probability_diagnostics(team_key, team_key)
         records.append({
             "Mercado": f"{STAT_LABELS.get(stat, stat)} por equipo",
             "MAE": team_mae, "RMSE": team_rmse,
@@ -1374,11 +1393,17 @@ def fit_engine(rows: pd.DataFrame, day: date) -> NBAEngine:
         if stat in MODEL_TARGETS and stat != "PTS":
             market_calibration_keys[label] = f"stat_total_{stat}"
             market_calibration_keys[f"{label} por equipo"] = f"stat_team_{stat}"
-    if not backtest.empty and "Calibración" in backtest.columns:
+    probability_shrink_keys: set[str] = set()
+    if not backtest.empty and "Ajuste probabilístico" in backtest.columns:
         for _, metric_row in backtest.iterrows():
             market_key = market_calibration_keys.get(str(metric_row.get("Mercado", "")))
-            if market_key and str(metric_row.get("Ajuste probabilístico", "")) != "Mejora fuera de muestra":
+            adjustment_status = str(metric_row.get("Ajuste probabilístico", ""))
+            if not market_key:
+                continue
+            if adjustment_status != "Calibrador validado":
                 calibrator.pop(market_key, None)
+            if adjustment_status == "Ajuste conservador validado":
+                probability_shrink_keys.add(market_key)
 
     # Modelo de producción reentrenado con toda la información previa a la fecha analizada.
     production_models: Dict[str, WeightedEnsemble] = {}
@@ -1395,7 +1420,7 @@ def fit_engine(rows: pd.DataFrame, day: date) -> NBAEngine:
     return NBAEngine(
         models=production_models, residuals=residual_bundle, overtime_pool=overtime_pool,
         calibrator=calibrator, backtest=backtest, backtest_games=backtest_games,
-        train_rows=data, prediction_day=day,
+        train_rows=data, prediction_day=day, probability_shrink_keys=probability_shrink_keys,
     )
 
 
