@@ -2143,7 +2143,8 @@ def build_best_picks_by_game(predictions: List[dict]) -> Dict[str, List[dict]]:
         candidates: Dict[str, dict] = {}
 
         def add_candidate(category: str, selection: str, line: str, probability: float,
-                          basis: str, calibrated: bool = False) -> None:
+                          basis: str, calibrated: bool = False,
+                          adjustment_validated: bool = False) -> None:
             if not np.isfinite(probability):
                 return
             row = {
@@ -2154,8 +2155,9 @@ def build_best_picks_by_game(predictions: List[dict]) -> Dict[str, List[dict]]:
                 "Base": basis,
                 "Estado": (
                     "Candidato destacado · calibrado" if calibrated and probability >= 0.58
-                    else "Sin ventaja clara" if calibrated
-                    else "Exploratorio · probabilidad conservadora"
+                    else "Candidato destacado · ajuste validado" if adjustment_validated and probability >= 0.58
+                    else "Sin ventaja clara" if calibrated or adjustment_validated
+                    else "Exploratorio · sin ajuste validado"
                 ),
             }
             current = candidates.get(category)
@@ -2167,14 +2169,17 @@ def build_best_picks_by_game(predictions: List[dict]) -> Dict[str, List[dict]]:
         away_probability = float(prediction.get("away_win_prob", 1.0 - home_probability))
         winner = prediction["home_name"] if home_probability >= away_probability else prediction["away_name"]
         winner_calibrated = "margin" in prediction.get("probability_calibrators", {})
+        winner_adjustment_validated = "margin" in set(prediction.get("probability_shrink_keys", []))
         winner_basis = (
-            "Probabilidad calibrada y validada en backtest"
-            if winner_calibrated else "Ajuste conservador según muestra histórica"
+            "Probabilidad calibrada y validada en backtest" if winner_calibrated
+            else "Ajuste conservador validado en backtest" if winner_adjustment_validated
+            else "Probabilidad simulada sin ajuste validado"
         )
         add_candidate(
             "Ganador del partido", winner, "Ganador final",
             max(home_probability, away_probability), winner_basis,
             calibrated=winner_calibrated,
+            adjustment_validated=winner_adjustment_validated,
         )
 
         # Hándicap del modelo: línea justa en .5 y frecuencia de cobertura simulada.
@@ -2186,7 +2191,7 @@ def build_best_picks_by_game(predictions: List[dict]) -> Dict[str, List[dict]]:
             home_cover_raw = float(np.mean(margin + float(home_line_text) > 0))
             away_cover_raw = float(np.mean(-margin + float(away_line_text) > 0))
             calibrators = prediction.get("probability_calibrators", {})
-            sample_size = prediction.get("calibration_sample_size")
+            sample_size = _effective_probability_sample(prediction, "margin")
             home_cover, _, _ = calibrate_settlement_probabilities(
                 calibrators, "margin", home_cover_raw, 0.0, 1.0 - home_cover_raw,
                 higher_is_win=True, effective_sample_size=sample_size,
@@ -2201,12 +2206,15 @@ def build_best_picks_by_game(predictions: List[dict]) -> Dict[str, List[dict]]:
             ]
             best_handicap = max(handicap_options, key=lambda item: item[2])
             handicap_calibrated = "margin" in calibrators
+            handicap_adjustment_validated = "margin" in set(prediction.get("probability_shrink_keys", []))
             add_candidate(
                 "Hándicap", f"{best_handicap[0]} {best_handicap[1]:+.1f}",
                 f"{best_handicap[1]:+.1f}", best_handicap[2],
                 "Cobertura calibrada" if handicap_calibrated
-                else "Cobertura con ajuste conservador por muestra",
+                else "Cobertura con ajuste conservador validado" if handicap_adjustment_validated
+                else "Cobertura simulada sin ajuste validado",
                 calibrated=handicap_calibrated,
+                adjustment_validated=handicap_adjustment_validated,
             )
         except (KeyError, TypeError, ValueError):
             pass
@@ -2251,8 +2259,12 @@ def build_best_picks_by_game(predictions: List[dict]) -> Dict[str, List[dict]]:
                     selection = f"{pick['label']} · {category.split(' · ')[-1]}"
                 add_candidate(
                     category, selection, f"{float(pick['line']):.1f}",
-                    float(pick["p_win"]), "Simulación del equipo",
+                    float(pick["p_win"]),
+                    "Calibración histórica validada" if calibration_key in prediction.get("probability_calibrators", {})
+                    else "Ajuste conservador validado" if calibration_key in set(prediction.get("probability_shrink_keys", []))
+                    else "Simulación sin ajuste validado",
                     calibrated=calibration_key in prediction.get("probability_calibrators", {}),
+                    adjustment_validated=calibration_key in set(prediction.get("probability_shrink_keys", [])),
                 )
             except (KeyError, TypeError, ValueError):
                 continue
