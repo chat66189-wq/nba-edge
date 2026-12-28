@@ -227,11 +227,16 @@ def fit_regulation_result_calibrator(cal_pairs: Any) -> dict[str, Any]:
     if cal_pairs is None or len(cal_pairs) < 50 or not required.issubset(set(cal_pairs.columns)):
         return {}
 
-    frame = cal_pairs[list(required)].apply(lambda col: np.asarray(col, dtype=float))
-    pred_margin = frame["PRED_PTS_HOME"] - frame["PRED_PTS_AWAY"]
-    actual_margin = frame["REG_PTS_HOME"] - frame["REG_PTS_AWAY"]
-    home_minutes = frame["MIN_NUM_HOME"]
-    away_minutes = frame["MIN_NUM_AWAY"]
+    pred_margin = (
+        np.asarray(cal_pairs["PRED_PTS_HOME"], dtype=float)
+        - np.asarray(cal_pairs["PRED_PTS_AWAY"], dtype=float)
+    )
+    actual_margin = (
+        np.asarray(cal_pairs["REG_PTS_HOME"], dtype=float)
+        - np.asarray(cal_pairs["REG_PTS_AWAY"], dtype=float)
+    )
+    home_minutes = np.asarray(cal_pairs["MIN_NUM_HOME"], dtype=float)
+    away_minutes = np.asarray(cal_pairs["MIN_NUM_AWAY"], dtype=float)
     valid = (
         np.isfinite(pred_margin) & np.isfinite(actual_margin)
         & np.isfinite(home_minutes) & np.isfinite(away_minutes)
