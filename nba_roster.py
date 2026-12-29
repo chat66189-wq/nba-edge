@@ -524,8 +524,6 @@ def _fit_player_prop_calibrators(
                 if int(common.sum()) >= max(5, int(np.ceil(len(prior) * 0.60))):
                     weights = base_weights[common]
                     weights = weights / weights.sum()
-                    effective_sample_sizes_by_stat["FG2M"] = float(1.0 / np.sum(np.square(weights)))
-                    sample_counts_by_stat["FG2M"] = int(common.sum())
                     mins = prior_minutes[common]
                     base_minutes, expected_minutes, minute_dispersion, role_shift, _ = _project_player_minutes(
                         mins, weights
