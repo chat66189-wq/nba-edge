@@ -2611,6 +2611,275 @@ def _market_metric_for_calculator(market: str, stat: str, team: str) -> str:
     return {"REB": "Rebotes", "AST": "Asistencias", "FG3M": "Triples", "TOV": "Pérdidas", "BLK": "Tapones"}.get(stat, "Total puntos")
 
 
+
+
+# =============================================================================
+# SELECCIÓN PRINCIPAL: UN SOLO PICK POR PARTIDO CON FILTRO DE CUOTA JUSTA
+# =============================================================================
+
+BEST_PICK_MIN_PROBABILITY = 0.65
+BEST_PICK_MAX_PROBABILITY = 1.0 / 1.40
+BEST_PICK_MIN_BOOK_ODDS = 1.40
+
+
+def _best_pick_candidate(
+    candidates: list[dict],
+    matchup: str,
+    market: str,
+    selection: str,
+    model_line: str,
+    probability: float,
+    basis: str,
+    sample_size: float = 0.0,
+    validated: bool = False,
+) -> None:
+    """Agrega solo picks cuya cuota justa matemática sea >= 1.40."""
+    try:
+        p = float(probability)
+    except (TypeError, ValueError):
+        return
+    if not np.isfinite(p) or not (
+        BEST_PICK_MIN_PROBABILITY <= p <= BEST_PICK_MAX_PROBABILITY
+    ):
+        return
+    fair_odds = 1.0 / p
+    # Para que el precio ofrecido tenga al menos 5% de EV estimado,
+    # debe superar la cuota justa por un margen del 5%.
+    minimum_odds = max(BEST_PICK_MIN_BOOK_ODDS, fair_odds * 1.05)
+    candidates.append({
+        "Partido": matchup,
+        "Mercado": market,
+        "Selección": selection,
+        "Línea modelo": model_line,
+        "Probabilidad (%)": p * 100.0,
+        "Cuota justa modelo": fair_odds,
+        "Cuota mínima a buscar": minimum_odds,
+        "Base estadística": basis,
+        "Muestra": float(sample_size) if np.isfinite(float(sample_size or 0)) else 0.0,
+        "__validated": bool(validated),
+    })
+
+
+def _candidate_half_point_lines(values: np.ndarray) -> np.ndarray:
+    """Líneas .5 en la zona central de la distribución, sin extremos triviales."""
+    samples = np.asarray(values, dtype=float).reshape(-1)
+    samples = samples[np.isfinite(samples)]
+    if len(samples) < 500:
+        return np.asarray([], dtype=float)
+    q25, q75 = np.quantile(samples, [0.25, 0.75])
+    first = np.floor(float(q25) * 2.0) / 2.0
+    last = np.ceil(float(q75) * 2.0) / 2.0
+    if last < first:
+        return np.asarray([], dtype=float)
+    return np.arange(first, last + 0.251, 0.5, dtype=float)
+
+
+def build_best_pick_per_game(predictions: List[dict]) -> Dict[str, Optional[dict]]:
+    """Selecciona un único pick por partido entre mercados de equipo y jugador.
+
+    El filtro evita picks con cuota justa inferior a 1.40. La cuota justa es
+    1 / probabilidad del modelo; nunca se presenta como una cuota real de Ganamos VIP.
+    """
+    output: Dict[str, Optional[dict]] = {}
+    team_stats = ["REB", "OREB", "DREB", "AST", "FG3M", "TOV", "BLK", "FTM", "FGM", "PF"]
+    team_stat_labels = {
+        "REB": "Rebotes", "OREB": "Rebotes ofensivos", "DREB": "Rebotes defensivos",
+        "AST": "Asistencias", "FG3M": "Triples", "TOV": "Pérdidas",
+        "BLK": "Tapones", "FTM": "Tiros libres", "FGM": "Tiros de campo",
+        "PF": "Faltas",
+    }
+
+    for prediction in predictions:
+        home_name = prediction["home_name"]
+        away_name = prediction["away_name"]
+        matchup = f"{home_name} vs. {away_name}"
+        candidates: list[dict] = []
+        calibrators = prediction.get("probability_calibrators", {})
+        shrink_keys = set(prediction.get("probability_shrink_keys", []))
+
+        # Ganador final: solo entra si su probabilidad y cuota justa están en rango.
+        home_win = float(prediction.get("home_win_prob", 0.5))
+        away_win = float(prediction.get("away_win_prob", 1.0 - home_win))
+        winner_calibrated = "margin" in calibrators
+        winner_adjusted = "margin" in shrink_keys
+        for team_name, probability in ((home_name, home_win), (away_name, away_win)):
+            _best_pick_candidate(
+                candidates, matchup, "Ganador final", team_name, "Ganador",
+                probability,
+                "Calibración histórica" if winner_calibrated
+                else "Ajuste conservador validado" if winner_adjusted
+                else "Simulación sin ajuste validado",
+                prediction.get("backtest_games", 0),
+                winner_calibrated or winner_adjusted,
+            )
+
+        # Resultado a 48 minutos: empate significa empate reglamentario, no final.
+        result_options = [
+            (f"Gana {home_name} (48 min)", prediction.get("regulation_home_win_prob", 0.0)),
+            ("Empate a 48 minutos", prediction.get("regulation_draw_prob", 0.0)),
+            (f"Gana {away_name} (48 min)", prediction.get("regulation_away_win_prob", 0.0)),
+        ]
+        for selection, probability in result_options:
+            _best_pick_candidate(
+                candidates, matchup, "Resultado a 48 minutos", selection, "3 vías",
+                float(probability),
+                str(prediction.get("regulation_result_method", "Simulación reglamentaria")),
+                prediction.get("regulation_result_sample_size", 0),
+                bool(prediction.get("regulation_result_calibrated", False)),
+            )
+
+        # Hándicap alternativo: recorre líneas .5 alrededor del margen simulado.
+        try:
+            margin = np.asarray(prediction["simulations"]["margin"], dtype=float)
+            margin = margin[np.isfinite(margin)]
+            margin_lines = _candidate_half_point_lines(margin)
+            margin_n = _effective_probability_sample(prediction, "margin")
+            margin_validated = "margin" in calibrators or "margin" in shrink_keys
+            for home_handicap in margin_lines:
+                raw_home = float(np.mean(margin + home_handicap > 0))
+                raw_away = float(np.mean(-margin - home_handicap > 0))
+                p_home, _, p_away = calibrate_settlement_probabilities(
+                    calibrators, "margin", raw_home, 0.0, raw_away,
+                    higher_is_win=True, effective_sample_size=margin_n,
+                )
+                _best_pick_candidate(
+                    candidates, matchup, "Hándicap",
+                    f"{home_name} {home_handicap:+.1f}",
+                    f"{home_handicap:+.1f}", p_home,
+                    "Cobertura de margen calibrada" if "margin" in calibrators
+                    else "Cobertura simulada; ajuste validado" if "margin" in shrink_keys
+                    else "Cobertura simulada sin ajuste validado",
+                    margin_n, margin_validated,
+                )
+                _best_pick_candidate(
+                    candidates, matchup, "Hándicap",
+                    f"{away_name} {-home_handicap:+.1f}",
+                    f"{-home_handicap:+.1f}", p_away,
+                    "Cobertura de margen calibrada" if "margin" in calibrators
+                    else "Cobertura simulada; ajuste validado" if "margin" in shrink_keys
+                    else "Cobertura simulada sin ajuste validado",
+                    margin_n, margin_validated,
+                )
+        except (KeyError, TypeError, ValueError):
+            pass
+
+        # Mercados de puntos, total del partido y estadísticas de ambos equipos.
+        market_specs: list[tuple[str, np.ndarray, float, str, float]] = []
+        sims = prediction.get("simulations", {})
+        home_sims = sims.get("home", {})
+        away_sims = sims.get("away", {})
+        total_sims = sims.get("total", {})
+        if sims.get("total_points") is not None:
+            market_specs.append((
+                "Total de puntos del partido",
+                np.asarray(sims["total_points"], dtype=float),
+                float(prediction["total_prediction"]["PTS"]),
+                "total_pts", _effective_probability_sample(prediction, "total_pts"),
+            ))
+        for scope, team_name, scope_sims, projection_key in (
+            ("home", home_name, home_sims, "home_prediction"),
+            ("away", away_name, away_sims, "away_prediction"),
+        ):
+            if scope_sims.get("PTS") is not None:
+                market_specs.append((
+                    f"Puntos de {team_name}", np.asarray(scope_sims["PTS"], dtype=float),
+                    float(prediction[projection_key]["PTS"]), "team_pts",
+                    _effective_probability_sample(prediction, "team_pts"),
+                ))
+        for stat in team_stats:
+            for scope, team_name, scope_sims, projection_key in (
+                ("total", "Ambos equipos", total_sims, "total_prediction"),
+                ("home", home_name, home_sims, "home_prediction"),
+                ("away", away_name, away_sims, "away_prediction"),
+            ):
+                values = scope_sims.get(stat)
+                projected = prediction.get(projection_key, {}).get(stat)
+                if values is None or projected is None:
+                    continue
+                key = f"stat_total_{stat}" if scope == "total" else f"stat_team_{stat}"
+                label = team_stat_labels.get(stat, stat)
+                market_specs.append((
+                    f"{label} · {team_name}", np.asarray(values, dtype=float),
+                    float(projected), key, _effective_probability_sample(prediction, key),
+                ))
+
+        for market, values, projected, calibration_key, effective_n in market_specs:
+            lines = _candidate_half_point_lines(values)
+            if not len(lines):
+                continue
+            validated = calibration_key in calibrators or calibration_key in shrink_keys
+            for line in lines:
+                samples = np.asarray(values, dtype=float)
+                samples = samples[np.isfinite(samples)]
+                raw_over = float(np.mean(samples > line))
+                raw_push = float(np.mean(np.isclose(samples, line)))
+                raw_under = float(np.mean(samples < line))
+                p_over, _, p_under = calibrate_settlement_probabilities(
+                    calibrators, calibration_key, raw_over, raw_push, raw_under,
+                    higher_is_win=True, effective_sample_size=effective_n,
+                )
+                basis = (
+                    "Calibración histórica validada" if calibration_key in calibrators
+                    else "Ajuste conservador validado" if calibration_key in shrink_keys
+                    else "Simulación sin ajuste validado"
+                )
+                _best_pick_candidate(
+                    candidates, matchup, market, "MÁS", f"{line:.1f}",
+                    p_over, basis, effective_n, validated,
+                )
+                _best_pick_candidate(
+                    candidates, matchup, market, "MENOS", f"{line:.1f}",
+                    p_under, basis, effective_n, validated,
+                )
+
+        # Todos los mercados individuales disponibles: cada jugador, estadística y línea.
+        player_lines = prediction.get("player_prop_lines")
+        if player_lines is not None and not player_lines.empty:
+            player_rows = player_lines.copy()
+            for numeric_col in ("Muestra (PJ)", "Muestra efectiva", "Más (%)", "Menos (%)", "Línea"):
+                player_rows[numeric_col] = pd.to_numeric(player_rows[numeric_col], errors="coerce")
+            player_rows = player_rows.loc[
+                player_rows["Muestra (PJ)"].ge(5)
+                & player_rows["Muestra efectiva"].ge(3.5)
+                & ~player_rows["Estado"].astype(str).str.contains(r"\bGTD\b|\bOUT\b", case=False, na=False)
+            ]
+            for _, row in player_rows.iterrows():
+                stat_label = str(row.get("Estadística", "Estadística"))
+                player_name = str(row.get("Jugador", ""))
+                team_code = str(row.get("Equipo", ""))
+                calibrated = "Histórica" in str(row.get("Calibración", ""))
+                basis = (
+                    "Prop individual con calibración histórica"
+                    if calibrated else "Prop individual con ajuste conservador"
+                )
+                for side, column in (("MÁS", "Más (%)"), ("MENOS", "Menos (%)")):
+                    _best_pick_candidate(
+                        candidates, matchup, f"{stat_label} · jugador",
+                        f"{side} · {player_name} ({team_code})",
+                        f"{float(row['Línea']):.1f}",
+                        float(row[column]) / 100.0,
+                        basis, float(row["Muestra efectiva"]), calibrated,
+                    )
+
+        if not candidates:
+            output[matchup] = None
+            continue
+
+        candidates.sort(
+            key=lambda item: (
+                item["Probabilidad (%)"],
+                item["__validated"],
+                item["Muestra"],
+            ),
+            reverse=True,
+        )
+        best = dict(candidates[0])
+        best.pop("__validated", None)
+        output[matchup] = best
+
+    return output
+
+
 # =============================================================================
 # REGISTRO PERSISTENTE DE PICKS Y RENDIMIENTO REAL
 # =============================================================================
@@ -3081,31 +3350,39 @@ if data_ready:
                             "No hay datos suficientes para mostrar este apartado en los partidos seleccionados."
                         )
 
-            st.subheader("Mejores picks por partido · selección automática por mercado")
+            st.subheader("MEJOR PICK POR PARTIDO")
             st.caption(
-                "Se muestra un candidato por mercado. En props de jugadores se compara la línea .5 más cercana a su proyección, no líneas extremas elegidas solo por ofrecer porcentajes altos. "
-                "Las probabilidades de jugadores usan calibración histórica cuando mejora el Brier fuera de muestra; en los demás casos se aplica un ajuste conservador. "
-                "Las líneas son referencias del modelo, no cuotas ni líneas reales de una casa. GTD está condicionado a que el jugador participe."
+                "NBA EDGE compara ganador, hándicap, total, estadísticas de equipo y todos los mercados individuales "
+                "con datos válidos. Solo considera probabilidades estimadas entre 65,0% y 71,4%, equivalentes a una "
+                "cuota justa del modelo de al menos 1.40. Entre ellas elige una sola selección por partido; si ninguna "
+                "cumple, indica SIN PICK y no fuerza una apuesta. GTD y muestras insuficientes quedan excluidos."
             )
-            best_picks_by_game = build_best_picks_by_game(predictions)
-            for matchup, picks in best_picks_by_game.items():
-                with st.expander(matchup, expanded=True):
-                    if picks:
-                        best_df = pd.DataFrame(picks)
-                        st.dataframe(
-                            best_df,
-                            hide_index=True,
-                            use_container_width=True,
-                            column_config={
-                                "Línea modelo": st.column_config.TextColumn(),
-                                "Probabilidad (%)": st.column_config.NumberColumn(format="%.1f%%"),
-                            },
+            best_pick_by_game = build_best_pick_per_game(predictions)
+            for matchup, pick in best_pick_by_game.items():
+                with st.container(border=True):
+                    st.markdown(f"#### {matchup}")
+                    if not pick:
+                        st.warning(
+                            "SIN PICK RECOMENDADO · Ningún mercado alcanzó los filtros de probabilidad, "
+                            "muestra y cuota justa mínima."
                         )
-                    else:
-                        st.info("No hay simulaciones o datos suficientes para elegir picks en este partido.")
+                        continue
+                    st.markdown(f"**{pick['Mercado']} — {pick['Selección']}**")
+                    if pick["Línea modelo"] not in ("Ganador", "3 vías"):
+                        st.caption(f"Línea de referencia del modelo: {pick['Línea modelo']}")
+                    col_prob, col_fair, col_min, col_sample = st.columns(4)
+                    col_prob.metric("Probabilidad estimada", f"{pick['Probabilidad (%)']:.1f}%")
+                    col_fair.metric("Cuota justa del modelo", f"{pick['Cuota justa modelo']:.2f}")
+                    col_min.metric("Cuota mínima a buscar", f"{pick['Cuota mínima a buscar']:.2f}")
+                    col_sample.metric("Muestra / respaldo", f"{pick['Muestra']:.1f}")
+                    st.caption(
+                        f"Base: {pick['Base estadística']}. La cuota justa se calcula como 1 / probabilidad. "
+                        "La cuota mínima añade un margen estimado del 5% sobre la cuota justa."
+                    )
             st.caption(
-                "Un porcentaje alto no demuestra valor +EV por sí solo. Para evaluar valor esperado hacen falta "
-                "la línea y la cuota reales disponibles en tu casa de apuestas."
+                "IMPORTANTE: las cuotas y líneas mostradas son referencias matemáticas del modelo, no ofertas "
+                "consultadas en Ganamos VIP. Apostá solo si encontrás el mismo mercado y una cuota igual o superior "
+                "a la mínima indicada. El modelo no garantiza aciertos ni ganancias."
             )
 
             for p in predictions:
