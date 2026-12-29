@@ -2667,8 +2667,8 @@ def _candidate_half_point_lines(values: np.ndarray) -> np.ndarray:
     if len(samples) < 500:
         return np.asarray([], dtype=float)
     q25, q75 = np.quantile(samples, [0.25, 0.75])
-    first = np.floor(float(q25) * 2.0) / 2.0
-    last = np.ceil(float(q75) * 2.0) / 2.0
+    first = np.floor(float(q25)) + 0.5
+    last = np.ceil(float(q75)) - 0.5
     if last < first:
         return np.asarray([], dtype=float)
     return np.arange(first, last + 0.251, 0.5, dtype=float)
