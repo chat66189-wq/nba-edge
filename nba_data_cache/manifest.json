@@ -1,7 +1,7 @@
 {
   "2025-26": {
     "source": "ESPN public Site API",
-    "updated_at_utc": "2026-12-31T20:56:10+00:00",
+    "updated_at_utc": "2027-01-01T21:21:04+00:00",
     "team_rows": 768,
     "player_rows": 5167,
     "games": 384,
@@ -15,14 +15,14 @@
   },
   "2026-27": {
     "source": "ESPN public Site API",
-    "updated_at_utc": "2026-12-31T20:56:18+00:00",
-    "team_rows": 774,
-    "player_rows": 8200,
-    "games": 387,
+    "updated_at_utc": "2027-01-01T21:21:10+00:00",
+    "team_rows": 772,
+    "player_rows": 8180,
+    "games": 386,
     "teams": 30,
     "espn_season_year": 2027,
     "schedules_loaded": 30,
-    "events_attempted": 387,
+    "events_attempted": 386,
     "summary_errors": 0,
     "schedule_errors": [],
     "summary_error_samples": []
